@@ -35,7 +35,7 @@ React UI :5173 (working source and review decisions)
       -> Ollama :11434 / tinyllama:latest
 ```
 
-The backend starts MCP automatically. Its SDK package version differs from the negotiated protocol version. Browser reload loses the session; download changes before closing. See [architecture](docs/ARCHITECTURE.md) and [API](docs/API.md).
+The backend starts MCP automatically and negotiates the protocol during startup. Browser reload loses the session; download changes before closing. See [architecture](docs/ARCHITECTURE.md) and [API](docs/API.md).
 
 ## MISRA coverage
 
@@ -63,7 +63,7 @@ The backend starts MCP automatically. Its SDK package version differs from the n
 - Git and npm.
 - [Ollama](https://ollama.com/) with `tinyllama:latest` for AI features and the combined launcher.
 - Optional Clang/GCC on `PATH` for host C99 syntax validation; these are not the MISRA detection engine.
-- Windows PowerShell 5+ for the launcher. Manual startup is possible elsewhere; this audit verified Windows only.
+- Windows PowerShell 5+ for the launcher. The launcher is Windows-specific; manual startup commands are provided for other platforms.
 
 For a new checkout (skip cloning when already in the project):
 
@@ -80,7 +80,7 @@ Run subsequent commands from the repository root. On macOS/Linux use `.venv/bin/
 
 ### Configuration
 
-The application **does not load `.env` files** and needs no user-configured environment variables or API keys. No placeholder `.env.example` is needed.
+The application **does not load `.env` files** and needs no user-configured environment variables or API keys.
 
 | Setting | Current value / location |
 | --- | --- |
@@ -149,7 +149,7 @@ npm.cmd --prefix frontend run build
 npm.cmd --prefix frontend audit
 ```
 
-On 2026-12-06, **143 Python tests passed** in a clean dependency environment. Clean frontend installation, production build and live API/browser workflows passed; npm's final audit reported zero known vulnerabilities. Lint retains one Fast Refresh warning and the build reports a large-bundle warning. See [verification details](docs/VERIFICATION.md) for commands, scope and qualifications. Test count is not MISRA rule count.
+The test suite covers rule detection, patch validation, API behavior, metrics, chat routing, stress cases and MCP workflows. The browser walkthrough and frontend checks are separate from pytest. Run the commands above in the supported environment before relying on a particular test result. Test count is not MISRA rule count.
 
 ## Limitations and future work
 
@@ -164,8 +164,6 @@ On 2026-12-06, **143 Python tests passed** in a clean dependency environment. Cl
 ## Documentation
 
 - [Architecture](docs/ARCHITECTURE.md), [rule coverage](docs/RULE_COVERAGE.md), [API](docs/API.md)
-- [Verification results](docs/VERIFICATION.md), [project audit](docs/PROJECT_AUDIT.md)
-- [Safe publication and GitHub metadata](docs/PUBLISHING.md), [exact change manifest](docs/CHANGE_MANIFEST.md)
 
 ## License
 
