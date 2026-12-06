@@ -27,7 +27,7 @@ Some scripts require the local backend at `http://127.0.0.1:8000`, Ollama with `
 ```powershell
 .\.venv\Scripts\python.exe scripts\run_full_validation_suite.py
 .\.venv\Scripts\python.exe scripts\verify_demo_suite.py
-.\.venv\Scripts\python.exe scripts\test_red_team_edge_cases.py
+.\.venv\Scripts\python.exe scripts\verify_red_team_edge_cases.py
 .\.venv\Scripts\python.exe scripts\verify_chat_relevance.py
 .\.venv\Scripts\python.exe scripts\verify_browser_walkthrough.py
 ```
