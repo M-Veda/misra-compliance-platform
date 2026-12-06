@@ -1,9 +1,9 @@
-# Local-only notes and generated submission archives
+# Local-only notes and generated archives
 *_INTERNAL.md
 *_PRIVATE.md
 *_IMPLEMENTATION_DOCUMENTATION.md
 
-# Python & Caches
+# Python environments, caches, and coverage
 __pycache__/
 *.py[cod]
 *$py.class
@@ -20,29 +20,38 @@ htmlcov/
 coverage/
 .cache/
 
-# Node & Frontend
+# Node, frontend builds, and package logs
 node_modules/
 dist/
+dist-ssr/
 build/
 .vite/
 .next/
-
-# Runtime Generated Reports & Artifacts
-backend/generated_reports/*
-backend/generated_code/*
-backend/generated_json/*
-backend/generated_pdfs/*
-backend/generated_zips/*
+*.local
+logs/
 *.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Generated local files
 temp_*.c
-*.pdf
 *.zip
 
-# IDE & System
+# IDE, editor, and operating-system files
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+
+# Visual Studio files
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
 
 # Local credentials and environment files (the app does not load .env files)
 .env

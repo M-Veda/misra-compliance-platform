@@ -39,7 +39,7 @@ The local provider uses `tinyllama:latest`, bounded responses/retries, temperatu
 
 Finding explanations validate the current diagnostic and select evidence-backed statements, with deterministic proposal information. Chat first handles facts/counts and some social/repair intents. Other routes use extracted source or general model answers. History is bounded to eight turns and source excerpts are bounded. Source-reference validation cannot verify every semantic claim.
 
-Only `mcp_server/prompts/patch_review.md` is loaded by the active template-based review path. The other prompt templates are present but are not currently used by request handlers. Explanation and chat paths also contain inline prompts; not all prompts are centralized in Markdown.
+Only `mcp_server/prompts/patch_review.md` is retained and loaded by the active template-based patch-review path. Finding explanations and chat use inline evidence-oriented prompts.
 
 ## Persistence and deployment
 
