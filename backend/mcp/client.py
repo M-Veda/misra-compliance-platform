@@ -1,92 +1,125 @@
-"""
-Official Model Context Protocol (MCP 2.0.0) Client Implementation.
-Communicates strictly via official MCP protocol requests:
-- Performs official protocol initialization handshake (InitializeRequest -> InitializeResult -> InitializedNotification)
-- Discovers registered tools via official list_tools (ListToolsRequest -> ListToolsResult)
-- Invokes semantic tools via official call_tool (CallToolRequest -> CallToolResult)
-"""
+"""One lifespan-owned stdio subprocess and multiplexed official MCP session."""
 
+import asyncio
 import json
 import logging
-from typing import Dict, Any, Optional
-from mcp_server.server import OfficialMCPServer
+import os
+import sys
+import secrets
+from pathlib import Path
+from mcp import ClientSession, StdioServerParameters, stdio_client
 
-logger = logging.getLogger("official_mcp_client")
+ROOT = Path(__file__).resolve().parents[2]
+REQUIRED = frozenset(
+    "get_supported_rules parse_source analyze_source explain_violation answer_code_question review_patch preview_patch apply_patch apply_bulk_patches verify_source get_agent_status".split()
+)
+logger = logging.getLogger(__name__)
+
+
+class WorkflowError(RuntimeError):
+    def __init__(self, message, status=503):
+        super().__init__(message)
+        self.status = status
+
 
 class MCPClient:
-    """
-    100% Official MCP Specification Client wrapping OfficialMCPServer.
-    Provides semantic tool invocation methods for backend services.
-    """
-    def __init__(self, mcp_server: Optional[OfficialMCPServer] = None):
-        self.server = mcp_server or OfficialMCPServer()
+    def __init__(self, command=None):
+        self.command = command or sys.executable
+        self.lock = asyncio.Lock()
+        self.owner = None
+        self.session = None
+        self.names = set()
+        self.protocol = None
+        self.receipt_key = secrets.token_hex(32)
 
-    def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """
-        Executes a named semantic tool on the official MCP Server.
-        """
+    async def _own(self, ready, stop):
+        # AnyIO cancel scopes must be entered and exited in the same task.
         try:
-            if tool_name == "generate_misra_explanation":
-                return self.server.execute_generate_misra_explanation(
-                    violation_data=arguments.get("violation", {}),
-                    source_code=arguments.get("source_code", "")
+            params = StdioServerParameters(
+                command=self.command,
+                args=["-m", "mcp_server.server"],
+                cwd=str(ROOT),
+                env={
+                    **os.environ,
+                    "PYTHONUTF8": "1",
+                    "MISRA_RECEIPT_KEY": self.receipt_key,
+                },
+            )
+            async with (
+                stdio_client(params) as streams,
+                ClientSession(*streams, read_timeout_seconds=180) as session,
+            ):
+                hello = await asyncio.wait_for(session.initialize(), 15)
+                listing = await asyncio.wait_for(session.list_tools(), 15)
+                names = {t.name for t in listing.tools}
+                if missing := REQUIRED - names:
+                    raise WorkflowError(f"MCP discovery missing {sorted(missing)}")
+                self.protocol, self.names, self.session = (
+                    hello.protocol_version,
+                    names,
+                    session,
                 )
-            elif tool_name == "answer_code_question":
-                return self.server.execute_answer_code_question(
-                    question=arguments.get("question", ""),
-                    file_content=arguments.get("file_content", ""),
-                    violations_summary=arguments.get("violations_summary", "")
+                ready.set_result(session)
+                await stop.wait()
+        except BaseException as exc:
+            if not ready.done():
+                ready.set_exception(
+                    WorkflowError(f"MCP initialization failed: {exc!r}")
                 )
-            elif tool_name == "review_patch":
-                return self.server.execute_review_patch(
-                    original_code=arguments.get("original_code", ""),
-                    patched_code=arguments.get("patched_code", ""),
-                    rule_number=arguments.get("rule_number", "")
-                )
-            else:
-                return {"success": False, "error": f"Unknown tool: '{tool_name}'"}
-        except Exception as e:
-            logger.error(f"MCP Tool execution error for '{tool_name}': {str(e)}")
-            return {
-                "success": False,
-                "is_available": False,
-                "error": f"MCP Communication Error: {str(e)}"
-            }
+            logger.warning("MCP session closed: %r", exc)
+        finally:
+            self.session = None
+            self.names = set()
 
-    def generate_misra_explanation(self, violation_data: Dict[str, Any], source_code: str = "") -> Dict[str, Any]:
-        """
-        Semantic tool request: 'Generate explanation for this MISRA violation'.
-        """
-        return self.call_tool(
-            tool_name="generate_misra_explanation",
-            arguments={
-                "violation": violation_data,
-                "source_code": source_code
-            }
-        )
+    async def connect(self):
+        async with self.lock:
+            if self.session is not None:
+                return self.session
+            if self.owner is not None:
+                self.stop.set()
+                await self.owner
+            self.stop = asyncio.Event()
+            ready = asyncio.get_running_loop().create_future()
+            self.owner = asyncio.create_task(self._own(ready, self.stop))
+            try:
+                return await asyncio.wait_for(asyncio.shield(ready), 35)
+            except TimeoutError as exc:
+                self.owner.cancel()
+                await self.owner
+                raise WorkflowError("MCP startup timed out.") from exc
 
-    def answer_code_question(self, question: str, file_content: str, violations_summary: str) -> Dict[str, Any]:
-        """
-        Semantic tool request: 'Answer developer question about code and violations'.
-        """
-        return self.call_tool(
-            tool_name="answer_code_question",
-            arguments={
-                "question": question,
-                "file_content": file_content,
-                "violations_summary": violations_summary
-            }
-        )
+    async def close(self, failed_session=None):
+        async with self.lock:
+            if failed_session is not None and self.session is not failed_session:
+                return
+            if self.owner:
+                self.stop.set()
+                await self.owner
+                self.owner = None
 
-    def review_patch(self, original_code: str, patched_code: str, rule_number: str) -> Dict[str, Any]:
-        """
-        Semantic tool request: 'Review proposed C code patch for MISRA compliance'.
-        """
-        return self.call_tool(
-            tool_name="review_patch",
-            arguments={
-                "original_code": original_code,
-                "patched_code": patched_code,
-                "rule_number": rule_number
-            }
-        )
+    async def call(self, name, args=None):
+        session = await self.connect()
+        try:
+            response = await session.call_tool(
+                name, args or {}, read_timeout_seconds=180
+            )
+        except Exception as exc:
+            await self.close(session)
+            raise WorkflowError(
+                f"MCP transport failed during {name}. Retry the request to reconnect."
+            ) from exc
+        if response.is_error:
+            message = response.content[0].text
+            try:
+                detail = json.loads(message)
+            except (ValueError, TypeError):
+                detail = {}
+            raise WorkflowError(
+                detail.get("error", message),
+                {"invalid_request": 422, "tool_failure": 500}.get(
+                    detail.get("kind"), 503
+                ),
+            )
+        if not isinstance(response.structured_content, dict):
+            raise WorkflowError(f"{name} returned no structured result.", 502)
+        return response.structured_content

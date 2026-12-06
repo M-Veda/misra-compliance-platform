@@ -20,12 +20,20 @@ class BooleanConditionVisitor(NodeVisitor):
         self.generic_visit(node)
 
     def visit_FuncDef(self, node):
+        previous=self.var_types.copy()
         # Track parameters
         if node.decl.type and hasattr(node.decl.type, 'args') and node.decl.type.args:
             for p in node.decl.type.args.params or []:
-                if p.name:
+                if getattr(p, 'name', None):
                     self.var_types[p.name] = clean_type_name(p.type)
         self.generic_visit(node)
+
+        self.var_types=previous
+
+    def visit_Compound(self,node):
+        previous=self.var_types.copy()
+        self.generic_visit(node)
+        self.var_types=previous
 
     def is_essentially_boolean(self, node) -> bool:
         """
@@ -51,6 +59,8 @@ class BooleanConditionVisitor(NodeVisitor):
             return t_name in ('bool', '_Bool')
 
         if isinstance(node, ID):
+            if node.name in ('true', 'false') and any('stdbool.h' in line for line in self.source_lines):
+                return True
             t_name = self.var_types.get(node.name)
             return t_name in ('bool', '_Bool')
 
@@ -78,33 +88,18 @@ class BooleanConditionVisitor(NodeVisitor):
             if match:
                 cond_str = match.group(1).strip()
             
-            # Type-aware condition rewrite logic:
-            # - Pointers (* or ptr in name/type) -> ptr != NULL
-            # - Boolean/flags (bool or flag in name/type) -> flag == true
-            # - Numeric values -> count != 0
+            # Suggested text uses a comparison with zero; the patch builder validates its exact range.
             if isinstance(cond_node, ID):
-                var_name = cond_node.name
-                var_type = self.var_types.get(var_name, 'int').lower()
-                if '*' in var_type or 'ptr' in var_name.lower() or 'str' in var_name.lower():
-                    suggested_cond = f"{var_name} != NULL"
-                elif 'bool' in var_type or 'flag' in var_name.lower():
-                    suggested_cond = f"{var_name} == true"
-                else:
-                    suggested_cond = f"{var_name} != 0"
-            else:
-                if 'ptr' in cond_str.lower() or 'str' in cond_str.lower():
-                    suggested_cond = f"{cond_str} != NULL"
-                elif 'flag' in cond_str.lower() or 'bool' in cond_str.lower():
-                    suggested_cond = f"{cond_str} == true"
-                else:
-                    suggested_cond = f"{cond_str} != 0"
-                
+                cond_str = cond_node.name
+            suggested_cond = f"({cond_str}) != 0"
+
             # Replace the condition in the statement snippet
             suggested_fix = snippet.replace(cond_str, suggested_cond) if cond_str in snippet else f"{suggested_cond}"
             
             reason = f"The controlling expression of the {statement_name} statement has a non-boolean type. In MISRA C:2012, conditions must evaluate to an essentially Boolean type."
 
             self.violations.append(RuleViolation(
+                ast_node_type=type(cond_node).__name__,
                 rule_number=self.rule.rule_number,
                 rule_name=self.rule.rule_name,
                 severity=self.rule.severity,
@@ -116,7 +111,7 @@ class BooleanConditionVisitor(NodeVisitor):
                 code_snippet=snippet,
                 reason=reason,
                 suggested_fix=suggested_fix,
-                confidence=1.0
+
             ))
 
     def visit_If(self, node):
@@ -124,9 +119,7 @@ class BooleanConditionVisitor(NodeVisitor):
         self.generic_visit(node)
 
     def visit_While(self, node):
-        # Skip checking 'while (1)' as a common construct for main loops,
-        # but check others. Let's check everything, and if it's 'while (1)', it's a violation unless it is 'while (true)'.
-        # Actually, let's check it strictly.
+        # Numeric loop conditions are checked like other controlling expressions.
         self.check_condition(node.cond, "while")
         self.generic_visit(node)
 

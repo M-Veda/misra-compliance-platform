@@ -32,7 +32,7 @@ class Rule_8_7(BaseRule):
 
     @property
     def rule_name(self) -> str:
-        return "Objects should have block scope whenever possible"
+        return "External linkage requires translation-unit review"
 
     @property
     def severity(self) -> str:
@@ -44,7 +44,7 @@ class Rule_8_7(BaseRule):
 
     @property
     def description(self) -> str:
-        return "An object with external linkage shall have file scope or block scope if it is only referenced in a single function."
+        return "Functions and objects used by only one translation unit should have internal linkage. Single-file candidates require project review."
 
     def analyze(self, ast, source_code: str, file_name: str) -> list[RuleViolation]:
         violations = []
@@ -70,37 +70,34 @@ class Rule_8_7(BaseRule):
         visitor = GlobalVarUsageVisitor(list(global_vars.keys()))
         visitor.visit(ast)
 
-        # Identify global variables used in exactly one function
+        # Flag global objects referenced in this unit; external consumers are unknown.
         for var_name, functions in visitor.usage_map.items():
-            if len(functions) == 1 and "__global__" not in functions:
-                func_name = list(functions)[0]
+            if functions:
+                func_name = ", ".join(sorted(functions))
                 decl_node = global_vars[var_name]
                 
                 line = CParserService.adjust_line(decl_node.coord.line) if decl_node.coord else 1
                 col = decl_node.coord.column if decl_node.coord else 1
                 snippet = source_lines[line - 1].strip() if line - 1 < len(source_lines) else ""
                 
-                reason = f"Global variable '{var_name}' is declared at file scope with external linkage, but it is only referenced inside the function '{func_name}'."
+                reason = f"Global variable '{var_name}' is declared at file scope with external linkage, but it is referenced in this translation unit ({func_name}). References in other units are unknown."
                 
-                # Suggested fix: make it static or move it inside the function
-                # We can suggest adding 'static' to the declaration, or moving it. Let's suggest making it static at file scope as a simple patch, or making it static inside the block scope.
-                # Actually, adding "static" to the declaration at the global scope removes the external linkage, making it internal linkage, which satisfies Rule 8.7 (since 8.7 is about objects with external linkage).
-                # Alternatively, we can suggest moving it inside the function. Let's suggest adding "static" as it is the safest patch.
+                # Candidate only: the patch builder and project review guard linkage changes.
                 suggested_fix = f"static {snippet}"
                 
                 violations.append(RuleViolation(
                     rule_number="8.7",
-                    rule_name="Objects should have block scope whenever possible",
+                    rule_name="External linkage requires translation-unit review",
                     severity="Advisory",
                     category="Declarations",
                     file=file_name,
                     line=line,
                     column=col,
-                    message=f"Global variable '{var_name}' is only referenced in function '{func_name}' and should have block scope or internal linkage.",
+                    message=f"Global variable '{var_name}' is referenced in {func_name} in this file. Confirm references across the project.",
                     code_snippet=snippet,
                     reason=reason,
                     suggested_fix=suggested_fix,
-                    confidence=1.0
+
                 ))
 
         return violations

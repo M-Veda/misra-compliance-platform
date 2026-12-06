@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Literal
 import hashlib
 import re
 
@@ -65,19 +65,23 @@ class PatchPreview(BaseModel):
     replacement_source: str = ""
     unified_diff: str = ""
     explanation: str = ""
-    confidence: float = 1.0
+    confidence: Optional[float] = None
     patch_type: PatchType = PatchType.AUTO_PATCH
     applies_cleanly: bool = True
     can_autopatch: bool = True
     affected_lines: List[int] = Field(default_factory=list)
-    compliance_gain: float = 10.0
+    compliance_gain: Optional[float] = None
+    source_digest: str = ""
+
+    start_offset: Optional[int] = None
+    end_offset: Optional[int] = None
 
     # Fields for backward compatibility and extra metadata
     rule_name: str = ""
     original_snippet: str = ""
     proposed_snippet: str = ""
     diff: str = ""
-    expected_compliance_improvement: float = 10.0
+    expected_compliance_improvement: Optional[float] = None
     no_patch_reason: str = ""
 
 class RuleViolation(BaseModel):
@@ -92,15 +96,20 @@ class RuleViolation(BaseModel):
     code_snippet: str = Field(..., description="The offending code snippet")
     reason: str = Field(..., description="Explanation of why this violates the rule")
     suggested_fix: str = Field(..., description="A code replacement snippet to fix the violation")
-    confidence: float = Field(1.0, description="Confidence score of the detector (1.0 for deterministic)")
+    confidence: Optional[float] = Field(None, description="Reserved for a calibrated confidence estimate")
+
+    edit_start_column: int | None = None
+    edit_end_column: int | None = None
+    ast_evidence: str = ""
+    source_digest: str = ""
 
     # Semantic AST context & exact AST node range coordinates
     ast_node_type: str = Field("Unknown", description="AST node type (e.g. If, While, Decl, FuncDef)")
     scope_name: str = Field("__global__", description="Enclosing function/scope name")
     ast_start_line: int = Field(1, description="1-based start line of AST node range")
-    ast_end_line: int = Field(1, description="1-based end line of AST node range")
+    ast_end_line: Optional[int] = Field(None, description="1-based end line of AST node range")
     ast_start_col: int = Field(1, description="1-based start column of AST node range")
-    ast_end_col: int = Field(1, description="1-based end column of AST node range")
+    ast_end_col: Optional[int] = Field(None, description="1-based end column of AST node range")
 
     # Structured preview object attached to every violation
     patch_preview: Optional[PatchPreview] = None
@@ -121,11 +130,23 @@ class AnalysisResult(BaseModel):
     source_code: str
     violations: List[RuleViolation]
     compliance_score: float
+    success: bool
+    parse_valid: bool
+    analysis_complete: bool
+    source_digest: str
+    compiler_status: Literal["not run","unavailable","passed","failed"] = "not run"
+    compiler: str | None = None
+    rules_executed: List[str] = []
+    rule_failures: Dict[str, str] = {}
+    limitations: List[str] = []
+    error: Optional[str] = None
 
 class PatchRequest(BaseModel):
+    external_symbols: list[str] = Field(default_factory=list)
+    lineage: dict | None = None
     source_code: str
     violation: RuleViolation
-    decision: str  # 'Accept', 'Reject', 'Skip', 'Manual'
+    decision: Literal["Accept", "Reject", "Skip", "Manual"]  # 'Accept', 'Reject', 'Skip', 'Manual'
     manual_code: Optional[str] = None
 
 class PatchResponse(BaseModel):
@@ -152,12 +173,3 @@ class BulkPatchResponse(BaseModel):
     parse_valid: bool = True
     conflicts: List[str] = []
     error: Optional[str] = None
-
-class ReportRequest(BaseModel):
-    file_name: str
-    original_code: str
-    corrected_code: str
-    violations: List[RuleViolation]
-    decisions: Dict[str, str] = {}  # Map of violation stable_id -> decision ('Accept', 'Reject', etc.)
-    remaining_violations_count: int = 0
-    compliance_score: float

@@ -139,71 +139,19 @@ def test_rule_by_rule_validation():
             print(f"  - No-patch Reason: '{reason}'")
             print(f"  - Manual Fix Recommended: '{v['suggested_fix']}'")
 
-def test_reports_and_folder():
-    print_step("TEST 6 & 7: Folder Mode, ZIP & PDF/JSON Report Validation")
-    # Single file report
-    filepath = "perf_test/small.c"
-    with open(filepath, "rb") as f:
-        resp = requests.post(f"{BASE_URL}/upload", files={"file": ("small.c", f, "text/plain")})
-    
-    data = resp.json()
-    report_req = {
-        "file_name": "small.c",
-        "original_code": data["source_code"],
-        "corrected_code": data["source_code"],
-        "violations": data["violations"],
-        "decisions": {},
-        "compliance_score": data["compliance_score"]
-    }
-    
-    rep_resp = requests.post(f"{BASE_URL}/generate-report", json=report_req)
-    assert rep_resp.status_code == 200
-    rep_data = rep_resp.json()
-    assert rep_data["success"] == True
-    pdf_filename = rep_data["pdf_report_filename"]
-    print(f"Single File PDF Report generated successfully: {pdf_filename}")
-    
-    # Verify PDF download
-    pdf_dl = requests.get(f"{BASE_URL}/download-pdf/{pdf_filename}")
-    assert pdf_dl.status_code == 200
-    assert len(pdf_dl.content) > 1000
-    print(f"PDF download verified ({len(pdf_dl.content)} bytes)")
-    
-    # Project report
-    proj_req = {
-        "folder_name": "perf_test",
-        "files_summary": [
-            {
-                "file_name": "small.c",
-                "compliance_score": 90.0,
-                "total_violations": 5,
-                "remaining_violations": 1,
-                "accepted_count": 4,
-                "decisions": {}
-            },
-            {
-                "file_name": "medium.c",
-                "compliance_score": 85.0,
-                "total_violations": 10,
-                "remaining_violations": 2,
-                "accepted_count": 8,
-                "decisions": {}
-            }
-        ],
-        "overall_score": 87.5,
-        "total_files": 2,
-        "total_violations": 15
-    }
+def test_summary_and_folder():
+    print_step("Summary inputs and folder source ZIP")
+    for route in ("generate-report","generate-project-report"):
+        assert requests.post(f"{BASE_URL}/{route}",json={}).status_code==404
+    response=requests.post(f"{BASE_URL}/download-zip",json={"folder_name":"demo","files":[{"file_name":"src/main.c","corrected_code":"int main(void){return 0;}"}]})
+    response.raise_for_status()
+    import io,zipfile
+    assert zipfile.ZipFile(io.BytesIO(response.content)).namelist()==["src/main_fixed.c"]
 
-    proj_resp = requests.post(f"{BASE_URL}/generate-project-report", json=proj_req)
-    assert proj_resp.status_code == 200
-    proj_data = proj_resp.json()
-    assert proj_data["success"] == True
-    print(f"Project PDF Report generated successfully: {proj_data['pdf_report_filename']}")
 
 def test_stress_and_performance():
     print_step("TEST 8: Stress Testing & Workload Validation")
-    # Test large.c (22KB, 750 violations)
+    # Analyze the repository large.c demonstration; the separate synthetic stress script generates 750 findings.
     filepath = "perf_test/large.c"
     t0 = time.time()
     with open(filepath, "rb") as f:
@@ -224,6 +172,7 @@ def test_stress_and_performance():
     t3 = time.time()
     assert bulk_resp.status_code == 200
     bdata = bulk_resp.json()
+    assert bdata["success"] and bdata["parse_valid"], bdata.get("error")
     print(f"Large File Bulk Patch: completed in {t3 - t2:.3f}s (Ops applied: {bdata['ops_applied']}, Modified code size: {len(bdata['modified_code'])} bytes)")
 
 if __name__ == "__main__":
@@ -231,9 +180,9 @@ if __name__ == "__main__":
         test_single_file_workflow()
         test_bulk_accept_and_invariants()
         test_rule_by_rule_validation()
-        test_reports_and_folder()
+        test_summary_and_folder()
         test_stress_and_performance()
-        print_step("ALL E2E VALIDATION TESTS COMPLETED SUCCESSFULLY WITH 100% PASS RATE")
+        print_step("ALL CHECKS IN THIS SCRIPT PASSED")
     except Exception as e:
         print(f"\nVALIDATION ERROR: {e}")
         import traceback

@@ -25,6 +25,7 @@ import unittest
 # Ensure the project root is on sys.path so backend.* imports resolve
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+from backend.services.analysis import analyze
 from backend.services.patch_engine import (
     PatchOp,
     PatchResult,
@@ -324,8 +325,8 @@ class TestApplyOpsBottomUp(unittest.TestCase):
 
 class TestManualOnlyRules(unittest.TestCase):
 
-    def test_manual_only_set_empty(self):
-        self.assertEqual(len(MANUAL_ONLY_RULES), 0, "All 10 rules are 100% auto-patchable")
+    def test_manual_only_rules(self):
+        self.assertEqual(MANUAL_ONLY_RULES, set())
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -337,16 +338,12 @@ class TestRuleBuilders(unittest.TestCase):
     # ── Rule 2.2 ──────────────────────────────────────────────────────────────
 
     def test_rule_2_2_blanks_line(self):
-        src = "int a;\ndeadExpr;\nint b;\n"
-        v = make_violation("2.2", line=2, code_snippet="deadExpr;")
-        op = build_patch_op(src, v)
+        src = "int main(void){\n    42;\n    return 0;\n}\n"
+        v, = analyze(src,"test.c").violations
+        op = build_patch_op(src,v)
         self.assertIsNotNone(op)
-        result = _apply_ops_bottom_up(src, [op])
-        lines = result.splitlines()
-        self.assertTrue(lines[1].strip() in ("", "/* Dead code removed (MISRA Rule 2.2) */"), "Dead code line should be blanked or replaced with comment")
-        # Other lines must remain identical
-        self.assertEqual(lines[0], "int a;")
-        self.assertEqual(lines[2], "int b;")
+        self.assertEqual(_apply_ops_bottom_up(src,[op]), src.replace("42;",""))
+
 
     def test_rule_2_2_already_blank(self):
         src = "int a;\n\nint b;\n"
@@ -377,27 +374,19 @@ class TestRuleBuilders(unittest.TestCase):
     # ── Rule 8.4 ──────────────────────────────────────────────────────────────
 
     def test_rule_8_4_prepends_prototype(self):
-        src = "int add(int a, int b) {\n    return a + b;\n}\n"
-        v = make_violation("8.4", line=1, code_snippet="int add(int a, int b) {")
-        op = build_patch_op(src, v)
+        src="int fun(int x) {return x;}\n"
+        v, = analyze(src,"test.c").violations
+        op=build_patch_op(src,v)
         self.assertIsNotNone(op)
-        result = _apply_ops_bottom_up(src, [op])
-        # Prototype should appear before the definition
-        self.assertIn("int add(int a, int b);", result)
-        proto_pos = result.index("int add(int a, int b);")
-        def_pos   = result.index("int add(int a, int b) {")
-        self.assertLess(proto_pos, def_pos, "Prototype must precede definition")
+        self.assertEqual(_apply_ops_bottom_up(src,[op]),"int fun(int x);\n"+src)
 
-    # ── Rule 8.7 ──────────────────────────────────────────────────────────────
 
-    def test_rule_8_7_makes_static(self):
-        src = "int counter = 0;\nvoid inc(void) { counter++; }\n"
-        v = make_violation("8.7", line=1, code_snippet="int counter = 0;")
-        op = build_patch_op(src, v)
-        self.assertIsNotNone(op)
-        result = _apply_ops_bottom_up(src, [op])
-        self.assertIn("static int counter = 0;", result)
-        self.assertNotIn("\nstatic static", result, "Must not double-static")
+    def test_rule_8_7_requires_project_evidence(self):
+        src = "int counter;\nint main(void){return counter;}\n"
+        v, = analyze(src,"test.c").violations
+        self.assertIsNone(build_patch_op(src,v))
+        self.assertIn("translation units",v.patch_preview.no_patch_reason)
+
 
     def test_rule_8_7_already_static(self):
         src = "static int counter = 0;\nvoid inc(void) { counter++; }\n"
@@ -408,15 +397,13 @@ class TestRuleBuilders(unittest.TestCase):
 
     # ── Rule 10.3 ─────────────────────────────────────────────────────────────
 
-    def test_rule_10_3_inserts_cast(self):
-        src = "    short s = longVal;\n"
-        v = make_violation("10.3", line=1,
-                           code_snippet="short s = longVal;",
-                           suggested_fix="short s = (short)longVal;")
-        op = build_patch_op(src, v)
-        self.assertIsNotNone(op)
-        result = _apply_ops_bottom_up(src, [op])
-        self.assertIn("(short)longVal", result)
+    def test_rule_10_3_requires_range_review(self):
+        src = "static void run(int x) { short y=x; }"
+        v, = analyze(src,"test.c").violations
+        self.assertEqual(v.rule_number,"10.3")
+        self.assertIsNone(build_patch_op(src,v))
+        self.assertFalse(v.patch_preview.can_autopatch)
+
 
     def test_rule_10_3_no_change_needed(self):
         snippet = "short s = (short)longVal;"
@@ -442,14 +429,11 @@ class TestRuleBuilders(unittest.TestCase):
     # ── Rule 14.4 ─────────────────────────────────────────────────────────────
 
     def test_rule_14_4_adds_boolean_comparison(self):
-        src = "    if (x) {\n        foo();\n    }\n"
-        v = make_violation("14.4", line=1,
-                           code_snippet="if (x) {",
-                           suggested_fix="if (x != 0) {")
-        op = build_patch_op(src, v)
-        self.assertIsNotNone(op)
-        result = _apply_ops_bottom_up(src, [op])
-        self.assertIn("if (x != 0)", result)
+        src="static int f(int x) { if(x) return 1; return 0; }"
+        v, = analyze(src,"test.c").violations
+        op=build_patch_op(src,v)
+        self.assertEqual(_apply_ops_bottom_up(src,[op]),src.replace("if(x)", "if(x != 0)"))
+
 
     def test_rule_14_4_does_not_rewrite_return(self):
         # Safety guard: must not auto-patch a return statement
@@ -467,26 +451,38 @@ class TestRuleBuilders(unittest.TestCase):
 
 class TestApplySingle(unittest.TestCase):
 
-    def test_happy_path_8_7(self):
-        src = "int counter = 0;\nvoid inc(void) { counter++; }\n"
-        v = make_violation("8.7", line=1, code_snippet="int counter = 0;")
-        result = apply_single(src, v)
-        self.assertTrue(result.success)
-        self.assertEqual(result.ops_applied, 1)
-        self.assertIn("static int counter = 0;", result.patched_source)
+    def test_versioned_patch_and_replay(self):
+        src = "int main(void){return 077;}\n"
+        v, = analyze(src,"test.c").violations
+        result = apply_bulk(src,[v]*1)
+        self.assertTrue(result.success,result.error)
+        self.assertEqual(result.ops_applied,1)
+        self.assertEqual(result.ops_skipped_already_applied,0)
+        self.assertEqual(result.patched_source,src.replace("077","63"))
+        replay = apply_single(result.patched_source,v)
+        self.assertFalse(replay.success)
+        self.assertEqual(replay.patched_source,result.patched_source)
+
 
     def test_manual_only_returns_original(self):
-        src = "int x;\n"
-        self.assertEqual(len(MANUAL_ONLY_RULES), 0, "All 10 implemented rules are 100% auto-patchable")
+        src="int counter;\nint main(void){return counter;}"
+        v, = analyze(src,"test.c").violations
+        result=apply_single(src,v)
+        self.assertFalse(result.success)
+        self.assertEqual(result.patched_source,src)
+
 
     def test_idempotent_apply_single(self):
-        """Applying the same patch twice must yield the same result as applying once."""
-        src = "int counter = 0;\nvoid inc(void) { counter++; }\n"
-        v = make_violation("8.7", line=1, code_snippet="int counter = 0;")
-        first  = apply_single(src, v)
-        second = apply_single(first.patched_source, v)
-        self.assertEqual(first.patched_source, second.patched_source,
-                         "Idempotency violated: second application changed output")
+        src = "int main(void){return 077;}\n"
+        v, = analyze(src,"test.c").violations
+        result = apply_bulk(src,[v]*1)
+        self.assertTrue(result.success,result.error)
+        self.assertEqual(result.ops_applied,1)
+        self.assertEqual(result.ops_skipped_already_applied,0)
+        self.assertEqual(result.patched_source,src.replace("077","63"))
+        replay = apply_single(result.patched_source,v)
+        self.assertFalse(replay.success)
+        self.assertEqual(replay.patched_source,result.patched_source)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -496,22 +492,29 @@ class TestApplySingle(unittest.TestCase):
 class TestDeduplication(unittest.TestCase):
 
     def test_duplicate_violations_applied_once(self):
-        src = "int counter = 0;\nvoid inc(void) { counter++; }\n"
-        v = make_violation("8.7", line=1, code_snippet="int counter = 0;")
-        # Feed the same violation twice
-        result = apply_bulk(src, [v, v])
-        self.assertTrue(result.success)
-        self.assertEqual(result.ops_applied, 1,
-                         "Duplicate op must be applied only once")
-        # Ensure "static" appears exactly once
-        self.assertEqual(result.patched_source.count("static int counter"), 1)
+        src = "int main(void){return 077;}\n"
+        v, = analyze(src,"test.c").violations
+        result = apply_bulk(src,[v]*2)
+        self.assertTrue(result.success,result.error)
+        self.assertEqual(result.ops_applied,1)
+        self.assertEqual(result.ops_skipped_already_applied,1)
+        self.assertEqual(result.patched_source,src.replace("077","63"))
+        replay = apply_single(result.patched_source,v)
+        self.assertFalse(replay.success)
+        self.assertEqual(replay.patched_source,result.patched_source)
+
 
     def test_100_identical_violations(self):
-        src = "int counter = 0;\nvoid inc(void) { counter++; }\n"
-        v = make_violation("8.7", line=1, code_snippet="int counter = 0;")
-        result = apply_bulk(src, [v] * 100)
-        self.assertEqual(result.ops_applied, 1)
-        self.assertEqual(result.patched_source.count("static int counter"), 1)
+        src = "int main(void){return 077;}\n"
+        v, = analyze(src,"test.c").violations
+        result = apply_bulk(src,[v]*100)
+        self.assertTrue(result.success,result.error)
+        self.assertEqual(result.ops_applied,1)
+        self.assertEqual(result.ops_skipped_already_applied,99)
+        self.assertEqual(result.patched_source,src.replace("077","63"))
+        replay = apply_single(result.patched_source,v)
+        self.assertFalse(replay.success)
+        self.assertEqual(replay.patched_source,result.patched_source)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -553,44 +556,11 @@ class TestIdempotency(unittest.TestCase):
 class TestLargeFilePatching(unittest.TestCase):
 
     def _build_large_source(self, n_vars: int) -> tuple:
-        """
-        Build a C source with `n_vars` global variables each used in exactly
-        one function — all Rule 8.7 violations.
-        """
-        lines = []
-        violations = []
-        line_num = 1
+        src = "\n".join(f"static int g_{i} = 077;" for i in range(n_vars))
+        return src, analyze(src,"large.c").violations
 
-        for i in range(n_vars):
-            decl = f"int g_{i} = {i};"
-            lines.append(decl)
-            violations.append(make_violation(
-                "8.7",
-                line=line_num,
-                code_snippet=decl,
-                severity="Advisory",
-            ))
-            line_num += 1
-
-        # Add a dummy function so the file is valid C
-        lines.append("void use_all(void) {")
-        line_num += 1
-        for i in range(n_vars):
-            lines.append(f"    g_{i}++;")
-            line_num += 1
-        lines.append("}")
-
-        src = "\n".join(lines)
-        return src, violations
-
-    def _assert_valid_structure(self, result_src: str, n_vars: int):
-        """Check that every var is now static exactly once."""
-        for i in range(n_vars):
-            count = result_src.count(f"static int g_{i} =")
-            self.assertEqual(count, 1,
-                             f"g_{i} should appear static exactly once, got {count}")
-            self.assertEqual(result_src.count(f"\nstatic static"), 0,
-                             "No double-static should appear")
+    def _assert_valid_structure(self,result_src,n_vars):
+        self.assertEqual(result_src, "\n".join(f"static int g_{i} = 63;" for i in range(n_vars)))
 
     def test_500_violations(self):
         src, violations = self._build_large_source(500)
@@ -641,16 +611,14 @@ class TestApplyBulkMixedRules(unittest.TestCase):
         self.assertEqual(result.ops_applied, 0)
 
     def test_conflict_summary_reported(self):
-        """Overlapping ops must be reported in the conflicts list."""
-        src = "int counter = 0;\nvoid inc(void) { counter++; }\n"
-        v1 = make_violation("8.7",  line=1, severity="Required",  code_snippet="int counter = 0;")
-        v2 = make_violation("10.3", line=1, severity="Advisory",
-                            code_snippet="int counter = 0;",
-                            suggested_fix="int counter = (int)0;")
-        result = apply_bulk(src, [v1, v2])
-        self.assertTrue(result.success)
-        # At least one op was applied and the conflict was noted
-        self.assertGreaterEqual(result.ops_applied, 1)
+        src="static void f(int a, int b) {}"
+        violations=analyze(src,"test.c").violations
+        result=apply_bulk(src,violations)
+        self.assertTrue(result.success,result.error)
+        self.assertEqual(result.ops_applied,1)
+        self.assertEqual(result.ops_rejected_overlap,1)
+        self.assertEqual(len(result.conflicts),1)
+        self.assertEqual(len(result.analysis.violations),1)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

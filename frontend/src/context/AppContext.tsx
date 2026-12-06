@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { createContext, useContext, useState, useCallback } from 'react';
 import type { ReactNode } from 'react';
 import type {
   AnalysisResult,
@@ -54,6 +54,7 @@ interface AppContextType {
   activeTab: string;
   setActiveTab: (tab: string) => void;
 
+  beginSingle: (result: AnalysisResult) => void;
   resetSession: () => void;
 
   // ── Folder & Multi-file ────────────────────────────────────────────────────
@@ -67,19 +68,19 @@ interface AppContextType {
   isFolderMode: boolean;
 
   // ── Single source of truth metrics ────────────────────────────────────────
-  /** Returns fully synchronized metrics. Never independently recompute in pages. */
+  /** Returns working-source counts and recorded review decisions for the active file. */
   getAnalysisMetrics: (fileIdx?: number) => AnalysisMetrics;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-// ── Metrics computation — the ONLY place statistics are calculated ──────────
+// ── Shared active-file metrics; Reports also aggregates scoped files ──────────
 //
 // COMPLIANCE SCORE SEMANTICS (authoritative definition):
 //   Score = 100 - (unique MISRA rules still violated in the WORKING CODE × 10)
 //
-//   Accept  ✓ → code changes → score improves (caller updates analysisResult.compliance_score)
-//   Manual  ✓ → code changes → score improves (caller updates analysisResult.compliance_score)
+//   Accept  ✓ → verified code changes → score is recalculated (caller updates analysisResult.compliance_score)
+//   Manual  ✓ → verified code changes → score is recalculated (caller updates analysisResult.compliance_score)
 //   Reject  ✗ → code UNCHANGED → score must NOT change
 //   Skip    ✗ → code UNCHANGED → score must NOT change
 //   Re-analyze → backend provides authoritative score (always overwrites)
@@ -94,14 +95,14 @@ function computeMetrics(
   currentViolations: RuleViolation[],
   authoritativeScore: number,   // from analysisResult.compliance_score — ONLY source of truth
 ): AnalysisMetrics {
-  const total_detected = allViolations.length > 0 ? allViolations.length : currentViolations.length;
+  const total_detected = allViolations.length;
   const rejected  = Object.values(decisions).filter(d => d === 'Reject').length;
   const skipped   = Object.values(decisions).filter(d => d === 'Skip').length;
   const manual    = Object.values(decisions).filter(d => d === 'Manual').length;
   const remaining = currentViolations.length;
 
-  // Strict invariant: Accepted + Rejected + Skipped + Manual + Remaining == total_detected
-  const accepted  = Math.max(0, total_detected - (rejected + skipped + manual + remaining));
+  // Rejected and skipped findings remain in the working-source analysis.
+  const accepted  = Object.values(decisions).filter(d => d === 'Accept').length;
 
   // compliance_score is authoritative from the last backend code scan.
   // It is NEVER recomputed from the current violations list here.
@@ -128,18 +129,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [recentScans,       setRecentScans]        = useState<ScanHistory[]>([]);
   const [activeTab,         setActiveTab]          = useState('dashboard');
 
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      (window as any).__appContext = {
-        setAnalysisResult: setSingleAnalysisResult,
-        setOriginalCode: setSingleOriginalCode,
-        setAllViolations: setSingleAllViolations,
-        setWorkingCode: setSingleWorkingCode,
-        setSelectedViolation,
-        setActiveTab,
-      };
-    }
-  }, []);
+
 
   const isFolderMode = fileList.length > 0;
   const activeFile   = isFolderMode ? (fileList[activeFileIndex] ?? fileList[0]) : null;
@@ -153,7 +143,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const manualCodes   = activeFile ? activeFile.manual_codes    : singleManualCodes;
 
   const analysisResult: AnalysisResult | null = activeFile ? {
-    success: true,
+    ...activeFile,
+    success: activeFile.parse_valid !== false,
     file_name: activeFile.file_name,
     source_code: activeFile.working_code,
     violations: activeFile.violations,
@@ -228,6 +219,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (isFolderMode) {
       if (result) {
         updateActiveFileItem({
+          ...result,
           working_code:   result.source_code,
           source_code:    result.source_code,
           corrected_code: result.source_code,
@@ -237,6 +229,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     } else {
       setSingleAnalysisResult(result);
+      if (result) setSingleWorkingCode(result.source_code);
     }
   };
 
@@ -328,23 +321,26 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     addRecentScan,
     activeTab,
     setActiveTab,
+    beginSingle: (result: AnalysisResult) => {
+      resetSession();
+      setSingleAnalysisResult(result);
+      setSingleOriginalCode(result.source_code);
+      setSingleWorkingCode(result.source_code);
+      setSingleAllViolations(result.violations);
+    },
     resetSession,
     folderName,
     setFolderName,
     fileList,
     setFileList,
     activeFileIndex,
-    setActiveFileIndex,
+    setActiveFileIndex: (index: number) => {setSelectedViolation(null); setActiveFileIndex(index);},
     updateActiveFileItem,
     isFolderMode,
     getAnalysisMetrics,
   };
 
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      (window as any).__appContext = ctxValue;
-    }
-  }, [ctxValue]);
+
 
   return (
     <AppContext.Provider value={ctxValue}>

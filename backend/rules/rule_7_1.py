@@ -12,7 +12,7 @@ class OctalConstantVisitor(NodeVisitor):
         self.violations = []
 
     def visit_Constant(self, node):
-        if node.type in ('int', 'char') and node.value:
+        if 'int' in node.type or node.type in ('long', 'unsigned', 'long long'):
             val = node.value.strip()
             # Match octal integer literal (starts with 0 followed by digits 0-7, not 0x/0X/0b/0B, and length > 1)
             if re.match(r'^0[0-7]+[uUlL]*$', val):
@@ -39,11 +39,11 @@ class OctalConstantVisitor(NodeVisitor):
                     file=self.file_name,
                     line=line,
                     column=col,
-                    message=f"Octal constant '{val}' used. Octal constants and escape sequences shall not be used.",
+                    message=f"Octal constant '{val}' used. Octal constants shall not be used.",
                     code_snippet=snippet,
                     reason=f"The integer literal '{val}' is specified in octal notation. MISRA Rule 7.1 prohibits octal constants because the leading zero can easily be misread or cause unintended base-8 interpretations.",
                     suggested_fix=suggested_fix,
-                    confidence=1.0
+
                 ))
         self.generic_visit(node)
 
@@ -67,7 +67,7 @@ class Rule_7_1(BaseRule):
 
     @property
     def description(self) -> str:
-        return "Octal constants and octal escape sequences shall not be used."
+        return "Octal integer constants shall not be used."
 
     def analyze(self, ast, source_code: str, file_name: str = "source.c") -> list[RuleViolation]:
         source_lines = source_code.splitlines()

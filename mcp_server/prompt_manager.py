@@ -1,7 +1,7 @@
 """
-Centralized Prompt Management Layer for MCP AI Capabilities.
-Loads standards-based Markdown prompt templates dynamically from mcp_server/prompts/
-and formats them with runtime context parameters.
+Markdown template loader. Patch review uses this layer at runtime;
+explanations and conversational answers primarily use inline evidence prompts.
+The explanation and code-QA builders remain compatibility helpers.
 """
 
 import os
@@ -12,17 +12,16 @@ logger = logging.getLogger("mcp_prompt_manager")
 
 class PromptManager:
     """
-    Centralized prompt manager responsible for template loading,
-    variable interpolation, and standards-based system prompt management.
+    Load and interpolate the retained prompt templates.
     """
     SYSTEM_PROMPT_EXPERT = (
-        "You are an expert ISO 26262 / DO-178C Safety-Critical C Systems Engineer "
-        "and MISRA C:2012 Compliance Auditor. Respond strictly with valid JSON."
+        "You are a C code reviewer using the supplied analyzer evidence. "
+        "Respond strictly with valid JSON; do not claim certification."
     )
     SYSTEM_PROMPT_QA = (
-        "You are an expert MISRA C:2012 Safety-Critical C Engineering Assistant. "
-        "Provide direct, technical, and accurate answers."
+        "You are a C code reviewer. Answer the question briefly using the supplied source and observations."
     )
+    SYSTEM_PROMPT_REVIEW = "Write a short C code review in JSON. Describe the proposed change and one concrete check the developer can perform."
 
     def __init__(self, templates_dir: str = None):
         if templates_dir is None:
@@ -57,6 +56,9 @@ class PromptManager:
         template = self.get_template("misra_explanation")
         return template.format(
             rule_number=violation_data.get("rule_number", "Unknown"),
+            ast_node_type=violation_data.get("ast_node_type","unknown"),
+            scope_name=violation_data.get("scope_name","unknown"),
+            ast_evidence=violation_data.get("ast_evidence") or "not available",
             rule_name=violation_data.get("rule_name", "Unknown"),
             severity=violation_data.get("severity", "Unknown"),
             category=violation_data.get("category", "Unknown"),

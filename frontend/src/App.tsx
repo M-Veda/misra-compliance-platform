@@ -12,7 +12,7 @@ import GeneratedCode from './components/GeneratedCode';
 import { useAppContext } from './context/AppContext';
 
 const App = () => {
-  const { activeTab, setActiveTab } = useAppContext();
+  const { activeTab, setActiveTab, activeFileIndex } = useAppContext();
 
   const navItems = [
     { id: 'dashboard',      label: 'Dashboard',          icon: LayoutDashboard },
@@ -86,7 +86,7 @@ const App = () => {
             >
               {activeTab === 'dashboard'      && <Dashboard />}
               {activeTab === 'analysis'       && <Analysis />}
-              {activeTab === 'violations'     && <Violations />}
+              {activeTab === 'violations'     && <Violations key={activeFileIndex} />}
               {activeTab === 'generated-code' && <GeneratedCode />}
               {activeTab === 'reports'        && <Reports />}
             </motion.div>

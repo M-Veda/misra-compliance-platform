@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import CodeChat from './CodeChat';
+import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   Code, Check, X, SkipForward, MessageSquare, Terminal, Loader2,
   RefreshCw, Search, Edit3, ChevronDown, Zap, Folder, ArrowRight, AlertCircle
@@ -7,6 +8,7 @@ import { DiffEditor } from '@monaco-editor/react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAppContext } from '../context/AppContext';
 import type { RuleViolation } from '../types';
+import type { editor } from 'monaco-editor';
 import { violationStableKey } from '../types';
 import BulkActionModal from './BulkActionModal';
 import type { BulkDecision, BulkSeverityFilter, BulkPhase, BulkSummary } from './BulkActionModal';
@@ -53,7 +55,7 @@ const Violations = () => {
     analysisResult,
     setAnalysisResult,
     workingCode,
-    setWorkingCode,
+    originalCode,
     decisions,
     setDecision,
     updateDecisions,
@@ -66,7 +68,7 @@ const Violations = () => {
     fileList,
     activeFileIndex,
     setActiveFileIndex,
-    updateActiveFileItem,
+
     getAnalysisMetrics,
   } = useAppContext();
 
@@ -76,6 +78,7 @@ const Violations = () => {
   const [canAutopatch,         setCanAutopatch]          = useState<boolean | null>(null);
   const [noPatchReason,        setNoPatchReason]         = useState<string>('');
   const [loadingPatch,         setLoadingPatch]          = useState(false);
+  const [assistantOpen,setAssistantOpen]=useState(false);
   const [explanation,          setExplanation]           = useState<string>('');
   const [structuredAiData,     setStructuredAiData]      = useState<any>(null);
   const [loadingExplanation,   setLoadingExplanation]    = useState(false);
@@ -103,10 +106,31 @@ const Violations = () => {
   // Toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  /**
-   * Preview cache: keyed by "${stable_id}:${working_code hash}"
-   */
-  const previewCache = useRef<Map<string, { patchedCode: string; canAutopatch: boolean; reason: string }>>(new Map());
+  const [diff, setDiff] = useState<editor.IStandaloneDiffEditor | null>(null);
+  const alive = useRef(false);
+  const inFlight = useRef(false);
+  const [applying, setApplying] = useState(false);
+  useEffect(() => { alive.current = true; return () => {alive.current = false}; }, []);
+  useEffect(() => {
+    if (!diff || !selectedViolation || manualMode) return;
+    const pane = diff.getOriginalEditor();
+    const decorations = pane.createDecorationsCollection();
+    const navigate = () => {
+      const model = pane.getModel();
+      const line = selectedViolation.line;
+      if (!model || line > model.getLineCount()) return;
+      // pycparser counts code points and Monaco counts UTF-16 code units.
+      const column = Array.from(model.getLineContent(line)).slice(0,selectedViolation.column-1).join('').length+1;
+      pane.setPosition({lineNumber:line,column});
+      pane.revealLineInCenter(line);
+      decorations.set([{range:{startLineNumber:line,endLineNumber:line,startColumn:column,endColumn:column},
+        options:{isWholeLine:true,className:'misra-selected-line',linesDecorationsClassName:'misra-gutter'}}]);
+    };
+    navigate();
+    const listener = diff.onDidUpdateDiff(navigate);
+    const models = pane.onDidChangeModel(navigate);
+    return () => {listener.dispose(); models.dispose(); decorations.clear()};
+  }, [diff, selectedViolation, manualMode]);
 
   // Close bulk menu on outside click
   useEffect(() => {
@@ -119,92 +143,36 @@ const Violations = () => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // ── Fetch patch preview (with caching) ─────────────────────────────────────
+  const sharedSymbols = useMemo(()=>{
+    const peers=fileList.filter(f=>f.file_name!==analysisResult?.file_name);
+    return (analysisResult?.violations ?? []).filter(v=>v.rule_number==='8.7')
+      .map(v=>v.message.match(/Global variable '(\w+)'/)?.[1])
+      .filter((name):name is string=>!!name && peers.some(f=>new RegExp('\\b'+name+'\\b').test(f.working_code)));
+  },[fileList,analysisResult?.file_name,analysisResult?.violations]);
+  const sharedKey=JSON.stringify(sharedSymbols);
+  const lineage=analysisResult?.receipts?.at(-1);
   useEffect(() => {
-    if (!selectedViolation || !analysisResult) {
-      setPatchedCode('');
-      setCanAutopatch(null);
-      setNoPatchReason('');
-      setExplanation('');
-      setManualMode(false);
-      return;
-    }
+    const abort = new AbortController();
+    setExplanation(''); setStructuredAiData(null); setManualMode(false);
+    setCanAutopatch(false); setPatchedCode(workingCode); setNoPatchReason('');
+    if (!selectedViolation) {setLoadingPatch(false); return;}
+    setLoadingPatch(true);
+    fetch('http://localhost:8000/api/preview-patch',{
+      method:'POST', headers:{'Content-Type':'application/json'}, signal:abort.signal,
+      body:JSON.stringify({source_code:workingCode,violation:selectedViolation,lineage,external_symbols:JSON.parse(sharedKey),decision:'Accept'})
+    }).then(async response => {
+      const data=await response.json();
+      if (!response.ok) throw new Error(data.detail || 'Preview failed');
+      if (abort.signal.aborted) return;
+      setPatchedCode(data.modified_code); setCanAutopatch(data.can_autopatch);
+      setNoPatchReason(data.no_patch_reason);
+    }).catch(error => {if (!abort.signal.aborted) setNoPatchReason(String(error))})
+      .finally(() => {if (!abort.signal.aborted) setLoadingPatch(false)});
+    return () => abort.abort();
+  }, [selectedViolation,workingCode,lineage,sharedKey]);
 
-    const key = violationStableKey(selectedViolation);
-
-    // Show stored manual code in the diff if already manually fixed
-    if (decisions[key] === 'Manual' && manualCodes[key]) {
-      setPatchedCode(manualCodes[key]);
-      setCanAutopatch(false);
-      setNoPatchReason('Already manually fixed.');
-      return;
-    }
-
-    const currentWorking = workingCode || analysisResult.source_code;
-    const workingHash = currentWorking.length.toString(16) + currentWorking.slice(0, 64);
-    const cacheKey = `${key}:${workingHash}`;
-
-    const cached = previewCache.current.get(cacheKey);
-    if (cached) {
-      setPatchedCode(cached.patchedCode);
-      setCanAutopatch(cached.canAutopatch);
-      setNoPatchReason(cached.reason);
-      return;
-    }
-
-    const fetchPatch = async () => {
-      setLoadingPatch(true);
-      try {
-        const response = await fetch('http://localhost:8000/api/preview-patch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            source_code: currentWorking,
-            violation: selectedViolation,
-            decision: 'Accept',
-          }),
-        });
-        const data = await response.json();
-
-        const resultCode   = data.modified_code || currentWorking;
-        const autopatch    = !!data.can_autopatch;
-        const reason       = data.no_patch_reason || data.error || '';
-        const patchChanged = data.patch_actually_changed === true || (autopatch && resultCode !== currentWorking);
-
-        const cacheEntry = {
-          patchedCode: patchChanged ? resultCode : currentWorking,
-          canAutopatch: autopatch && patchChanged,
-          reason: autopatch && patchChanged ? '' : (reason || 'Patch would not modify the source code.'),
-        };
-
-        previewCache.current.set(cacheKey, cacheEntry);
-        setPatchedCode(cacheEntry.patchedCode);
-        setCanAutopatch(cacheEntry.canAutopatch);
-        setNoPatchReason(cacheEntry.reason);
-      } catch (err) {
-        console.error('Failed to fetch patch:', err);
-        const previewObj = selectedViolation.patch_preview;
-        if (previewObj) {
-          const orig     = previewObj.original_source || selectedViolation.code_snippet || '';
-          const proposed = previewObj.replacement_source || orig;
-          setPatchedCode(proposed);
-          setCanAutopatch(false);
-          setNoPatchReason('Server unreachable — showing upload-time preview.');
-        } else {
-          setPatchedCode(currentWorking);
-          setCanAutopatch(false);
-          setNoPatchReason('Network or server error during patch preview generation.');
-        }
-      } finally {
-        setLoadingPatch(false);
-      }
-    };
-
-    fetchPatch();
-    setExplanation('');
-    setManualMode(false);
-  }, [selectedViolation, analysisResult, workingCode]);
-
+  const aiSelection = useRef(selectedViolation);
+  aiSelection.current = selectedViolation;
   const aiBackdropRef = useRef<HTMLDivElement>(null);
 
   // ── Dismiss Ask AI modal on Escape key ──────────────────────────────────────
@@ -229,23 +197,17 @@ const Violations = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           source_code: workingCode || analysisResult.source_code,
-          violation: selectedViolation,
+          violation: selectedViolation, lineage,
         }),
       });
       const data = await response.json();
+      if (!alive.current || aiSelection.current !== selectedViolation) return;
+      if (!response.ok) throw new Error(data.detail || 'AI unavailable');
       setExplanation(data.explanation);
-      if (data.structured) {
-        setStructuredAiData(data.structured);
-      } else {
-        try {
-          setStructuredAiData(JSON.parse(data.explanation));
-        } catch {
-          setStructuredAiData(null);
-        }
-      }
+      setStructuredAiData(data.structured);
+
     } catch (err) {
-      console.error('Failed to fetch explanation:', err);
-      setExplanation('Failed to get explanation from AI.');
+      if (alive.current && aiSelection.current === selectedViolation) setExplanation(String(err));
     } finally {
       setLoadingExplanation(false);
     }
@@ -255,364 +217,87 @@ const Violations = () => {
   const startManualFix = () => {
     if (!selectedViolation || !analysisResult) return;
     const currentWorking = workingCode || analysisResult.source_code;
-    const suggested = patchedCode || selectedViolation.patch_preview?.replacement_source || selectedViolation.suggested_fix || currentWorking;
-    setManualInput(suggested);
+    setManualInput(manualCodes[violationStableKey(selectedViolation)] ?? (canAutopatch ? patchedCode : currentWorking));
     setManualMode(true);
   };
 
-  // ── Next violation helper ────────────────────────────────────────────────────
-  const getNextViolation = (currentList: RuleViolation[], currentItem: RuleViolation): RuleViolation | null => {
-    const currentIndex = currentList.findIndex(v => v === currentItem);
-    const updated = currentList.filter(v => v !== currentItem);
-    if (updated.length === 0) return null;
-    return updated[Math.min(currentIndex, updated.length - 1)] ?? null;
-  };
-
-  // ── Decision handler ─────────────────────────────────────────────────────────
-  const handleDecision = async (decision: 'Accept' | 'Reject' | 'Skip' | 'Manual') => {
-    if (!selectedViolation || !analysisResult) return;
-
-    const key = violationStableKey(selectedViolation);
-    const nextSelected = getNextViolation(analysisResult.violations, selectedViolation);
-    const currentWorking = workingCode || analysisResult.source_code;
-
-    if (decision === 'Accept') {
-      if (!canAutopatch || !patchedCode || patchedCode === currentWorking) {
-        startManualFix();
-        return;
-      }
-
-      const newSource = patchedCode;
-      // Compute newViolations first so we can derive the correct compliance score
-      const newViolations = analysisResult.violations.filter(v => v !== selectedViolation);
-      // Score = 100 - (unique rules in REMAINING code violations × 10)
-      // Accept changes the code → update score from the new remaining violations list
-      const newScore = newViolations.length === 0
-        ? 100.0
-        : Math.max(0, 100.0 - new Set(newViolations.map(v => v.rule_number)).size * 10.0);
-
-      previewCache.current.clear();
-
-      setDecision(key, 'Accept');
-      setWorkingCode(newSource);
-      setAnalysisResult({
-        ...analysisResult,
-        source_code: newSource,
-        violations: newViolations,
-        compliance_score: newScore,  // authoritative: derived from actual remaining code violations
-      });
-      if (isFolderMode) {
-        updateActiveFileItem({
-          working_code:    newSource,
-          source_code:     newSource,
-          corrected_code:  newSource,
-          violations:      newViolations,
-          compliance_score: newScore,
-        });
-      }
-
-    } else if (decision === 'Manual') {
-      if (!manualInput.trim()) {
-        alert('Please enter the manually corrected code before confirming.');
-        return;
-      }
-      const newSource = manualInput.trim();
-      if (newSource === currentWorking) {
-        alert('The manual code is identical to the current working source. Please make a change first.');
-        return;
-      }
-
-      const newViolations = analysisResult.violations.filter(v => v !== selectedViolation);
-      // Manual fix changes the code → update score from the new remaining violations list
-      const newScore = newViolations.length === 0
-        ? 100.0
-        : Math.max(0, 100.0 - new Set(newViolations.map(v => v.rule_number)).size * 10.0);
-
-      previewCache.current.clear();
-
-      setDecision(key, 'Manual');
-      setManualCode(key, newSource);
-      setWorkingCode(newSource);
-      setAnalysisResult({
-        ...analysisResult,
-        source_code: newSource,
-        violations: newViolations,
-        compliance_score: newScore,  // authoritative: derived from actual remaining code violations
-      });
-      if (isFolderMode) {
-        updateActiveFileItem({
-          working_code:    newSource,
-          source_code:     newSource,
-          corrected_code:  newSource,
-          violations:      newViolations,
-          compliance_score: newScore,
-        });
-      }
+  const applyApproved = async (path: string, payload: object, decision: 'Manual'|'Accept') => {
+    if (!analysisResult || inFlight.current) return;
+    inFlight.current = true;
+    setApplying(true);
+    try {
+      const response = await fetch('http://localhost:8000/api/'+path,{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,lineage,external_symbols:sharedSymbols})});
+      const data = await response.json();
+      if (!alive.current) return;
+      if (!response.ok || !data.success || !data.analysis) throw new Error(data.detail || data.error || 'Verification failed.');
+      const batch: DecisionMap = Object.fromEntries(data.applied_ids.map((id:string) => [id,decision]));
+      updateDecisions(batch);
+      setAnalysisResult({...analysisResult,...data.analysis, receipts:[...(analysisResult.receipts ?? []),data.receipt],
+                        failed_attempts:analysisResult.failed_attempts ?? 0});
       setManualMode(false);
-      setManualInput('');
-
-    } else {
-      // Reject / Skip: code is NOT changed — compliance_score must NOT be updated
-      const newViolations = analysisResult.violations.filter(v => v !== selectedViolation);
-      setDecision(key, decision);
-      setAnalysisResult({
-        ...analysisResult,
-        violations: newViolations,
-        // compliance_score deliberately preserved: code hasn't changed, score must not improve
-      });
-      if (isFolderMode) {
-        updateActiveFileItem({
-          violations: newViolations,
-          // compliance_score is NOT updated here — only Accept/Manual/Re-analyze may change it
-        });
+      setSelectedViolation(data.analysis.violations.find((v:RuleViolation) => !decisions[violationStableKey(v)]) ?? data.analysis.violations[0] ?? null);
+      return data;
+    } catch (error) {
+      if (alive.current) {
+        setAnalysisResult({...analysisResult,failed_attempts:(analysisResult.failed_attempts ?? 0)+1});
+        setToastMessage(String(error));
       }
+    } finally {
+      inFlight.current=false;
+      if (alive.current) setApplying(false);
     }
-
-    setSelectedViolation(nextSelected);
   };
 
-  // ── Re-analyze ─────────────────────────────────────────────────────────────
-  const handleReAnalyze = async () => {
-    if (!analysisResult) return;
+  const handleDecision = async (decision:'Accept'|'Reject'|'Skip'|'Manual') => {
+    if (!selectedViolation || !analysisResult || inFlight.current) return;
+    const key=violationStableKey(selectedViolation);
+    if (decision==='Reject' || decision==='Skip') {
+      setDecision(key,decision);
+      setSelectedViolation(analysisResult.violations.find(v => v!==selectedViolation && !decisions[violationStableKey(v)]) ?? null);
+      return;
+    }
+    await applyApproved('apply-patch',{source_code:workingCode,violation:selectedViolation,decision,
+      manual_code:decision==='Manual'?manualInput:undefined},decision);
+  };
+
+  const handleReAnalyze=async () => {
+    if (!analysisResult || inFlight.current) return;
     setReanalyzing(true);
     try {
-      const codeToAnalyze = workingCode || analysisResult.source_code;
-      const blob = new Blob([codeToAnalyze], { type: 'text/plain' });
-      const formData = new FormData();
-      formData.append('file', blob, analysisResult.file_name);
-
-      const response = await fetch('http://localhost:8000/api/upload', { method: 'POST', body: formData });
-      const data = await response.json();
-
-      if (data.success) {
-        const newViolations: RuleViolation[] = data.violations || [];
-        const finalScore = newViolations.length === 0 ? 100.0 : data.compliance_score;
-
-        setAnalysisResult({
-          ...analysisResult,
-          source_code: codeToAnalyze,
-          violations: newViolations,
-          compliance_score: finalScore,
-        });
-        if (isFolderMode) {
-          updateActiveFileItem({
-            working_code:   codeToAnalyze,
-            source_code:    codeToAnalyze,
-            corrected_code: codeToAnalyze,
-            violations:     newViolations,
-            compliance_score: finalScore,
-          });
-        }
-        setSelectedViolation(null);
-        previewCache.current.clear();
-
-        const remaining = newViolations.length;
-        setToastMessage(
-          remaining === 0
-            ? '✅ Re-analysis complete — 0 remaining violations.'
-            : `⚠️ Re-analysis found ${remaining} remaining violation${remaining !== 1 ? 's' : ''}.`
-        );
-      }
-    } catch (err) {
-      console.error('Re-analysis failed:', err);
-      setToastMessage('Re-analysis failed — check backend connection.');
-    } finally {
-      setReanalyzing(false);
-    }
+      const response=await fetch('http://localhost:8000/api/verify',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({source_code:workingCode,original_code:originalCode,lineage,file_name:analysisResult.file_name})});
+      const data=await response.json();
+      if(!response.ok) throw new Error(data.detail || 'Verification unavailable.');
+      if(!alive.current) return;
+      setAnalysisResult({...analysisResult,...data.final});
+      setSearchTerm(''); setSeverityFilter('All');
+      setSelectedViolation(data.final.violations[0] ?? null);
+      setToastMessage(data.verified ? 'Verified working source: '+data.final.violations.length+' findings.' : 'INCOMPLETE analysis.');
+    } catch(error) {setToastMessage(String(error))} finally {setReanalyzing(false)}
   };
 
-  // ── BULK ACTIONS ───────────────────────────────────────────────────────────
-  const executeBulkActionParams = useCallback(async (dec: BulkDecision, sevFilter: BulkSeverityFilter) => {
-    if (!analysisResult) return;
+  const executeBulkActionParams = async (dec: BulkDecision, severity: BulkSeverityFilter) => {
+    if (!analysisResult || inFlight.current) return;
+    const targets=analysisResult.violations.filter(v=>!decisions[violationStableKey(v)] && (severity==='All'||severity===v.severity));
     setBulkPhase('progress');
-
-    const targets = analysisResult.violations.filter(v =>
-      !decisions[violationStableKey(v)] &&
-      (sevFilter === 'All' || v.severity === sevFilter)
-    );
-
-    setBulkTargetCount(targets.length);
-
-    if (dec === 'Accept') {
-      let workingSource = workingCode || analysisResult.source_code;
-      let failed = 0;
-      let patchError: string | undefined;
-      let currentViolationsList = [...analysisResult.violations];
-      const newDecisions: DecisionMap = { ...decisions };
-
-      /**
-       * Multi-Pass Atomic Bulk Patching Algorithm
-       *
-       * MATHEMATICAL & ALGORITHMIC PROOF:
-       * 1. Loop Invariant:
-       *    At the start of pass k, `currentViolationsList` contains the exact set of AST violations
-       *    detected by pycparser on `workingSource`.
-       *    Each pass applies all valid, non-overlapping range-based AST operations bottom-up.
-       *    Thus, |V_{k+1}| < |V_k| or workingSource is unchanged (data.modified_code === workingSource).
-       *
-       * 2. Termination Guarantee:
-       *    The loop terminates in at most 5 iterations because:
-       *    a) If V_k = \emptyset, loop breaks immediately (100% compliance reached).
-       *    b) If a pass produces no AST modifications (modified_code === workingSource), loop breaks.
-       *    c) Hard upper bound `pass < 5` guarantees finite runtime even under adversarial AST syntax.
-       *
-       * 3. Non-Oscillation Proof:
-       *    The patch engine performs deterministic AST transformations (inserting casts, (void)param,
-       *    explicit parentheses, prototype declarations, static linkage).
-       *    A transformed AST node strictly satisfies the corresponding MISRA rule rule-checker, so
-       *    re-analysis cannot recreate previously removed violation nodes.
-       *
-       * 4. Decision Bookkeeping Correctness:
-       *    `newDecisions` is updated ONLY AFTER the multi-pass loop finishes.
-       *    `remainingKeySet` tracks violations that remain in `currentViolationsList`.
-       *    Only violations whose AST nodes were successfully eliminated receive the 'Accept' decision.
-       *    Remaining violations are flagged in `manualReviewKeys` for human review.
-       */
-      for (let pass = 0; pass < 5; pass++) {
-        const pendingTargets = currentViolationsList.filter(v =>
-          sevFilter === 'All' || v.severity === sevFilter
-        );
-        if (pendingTargets.length === 0) break;
-
-        try {
-          const resp = await fetch('http://localhost:8000/api/apply-patches', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ source_code: workingSource, violations: pendingTargets }),
-          });
-          const data = await resp.json();
-
-          if (data.success && data.modified_code && data.modified_code !== workingSource) {
-            workingSource = data.modified_code;
-
-            const blob = new Blob([workingSource], { type: 'text/plain' });
-            const formData = new FormData();
-            formData.append('file', blob, analysisResult.file_name);
-            const reScanResp = await fetch('http://localhost:8000/api/upload', { method: 'POST', body: formData });
-            const reScanData = await reScanResp.json();
-
-            if (reScanData.success) {
-              currentViolationsList = reScanData.violations || [];
-              if (currentViolationsList.length === 0) break;
-            } else {
-              currentViolationsList = [];
-              break;
-            }
-          } else if (data.success && data.modified_code === workingSource) {
-            // Source did not change in this pass (AST fixed or unpatchable remaining)
-            break;
-          } else {
-            failed += pendingTargets.length;
-            patchError = data.error || 'Patch application failed.';
-            break;
-          }
-        } catch (err) {
-          failed += pendingTargets.length;
-          patchError = 'Network or server error during bulk patching.';
-          break;
-        }
-      }
-
-      // Mark only successfully patched out violations as Accept
-      const remainingKeySet = new Set(currentViolationsList.map(violationStableKey));
-      for (const v of analysisResult.violations) {
-        const k = violationStableKey(v);
-        if (!remainingKeySet.has(k) && (sevFilter === 'All' || v.severity === sevFilter)) {
-          newDecisions[k] = 'Accept';
-        }
-      }
-
-      const totalInitialRemaining = analysisResult.violations.length;
-      const manualReviewRequiredCount = currentViolationsList.length;
-      const autoPatchedCount = Math.max(0, totalInitialRemaining - manualReviewRequiredCount);
-
-      // finalScore: from re-scan of actual working code after patches applied → authoritative
-      const finalScore = currentViolationsList.length === 0
-        ? 100.0
-        : Math.max(0, 100.0 - (new Set(currentViolationsList.map(v => v.rule_number)).size * 10.0));
-
-      const totalAccepted = Object.values(newDecisions).filter(d => d === 'Accept').length;
-
-      setManualReviewKeys(remainingKeySet);
-      updateDecisions(newDecisions);
-      setWorkingCode(workingSource);
-      setAnalysisResult({
-        ...analysisResult,
-        source_code: workingSource,
-        violations: currentViolationsList,
-        compliance_score: finalScore,  // authoritative: from backend rescan after patches
-      });
-      if (isFolderMode) {
-        updateActiveFileItem({
-          working_code:     workingSource,
-          source_code:      workingSource,
-          corrected_code:   workingSource,
-          violations:       currentViolationsList,
-          compliance_score: finalScore,
-          is_finalized:     currentViolationsList.length === 0,
-          total_accepted_count: totalAccepted,
-        });
-      }
-
-      previewCache.current.clear();
-      if (currentViolationsList.length > 0) {
-        setSelectedViolation(currentViolationsList[0]);
-      } else {
-        setSelectedViolation(null);
-      }
-
-      setBulkSummary({
-        count: autoPatchedCount,
-        totalBefore: totalInitialRemaining,
-        manualReviewRequired: manualReviewRequiredCount,
-        finalRemaining: currentViolationsList.length,
-        skipped: 0,
-        failed,
-        complianceScore: finalScore,
-        reason: manualReviewRequiredCount > 0
-          ? "Rule 10.3 requires developer intent and cannot be safely auto-fixed."
-          : undefined,
-        error: patchError,
-      });
-
-      if (manualReviewRequiredCount > 0) {
-        setToastMessage(`Accept All complete: ${autoPatchedCount} violations automatically patched. ${manualReviewRequiredCount} require manual review.`);
-      } else {
-        setToastMessage(`Accept All complete: All ${autoPatchedCount} violations automatically patched (100% compliance).`);
-      }
-
-    } else {
-      // Reject / Skip bulk — code is NOT changed, score must NOT change
-      const newDecisions: DecisionMap = { ...decisions };
-      const targetKeys = new Set(targets.map(violationStableKey));
-
-      for (const v of targets) {
-        newDecisions[violationStableKey(v)] = dec;
-        setBulkCurrentIndex(p => p + 1);
-        await new Promise(r => setTimeout(r, 0));
-      }
-
-      const updatedViolations = analysisResult.violations.filter(v => !targetKeys.has(violationStableKey(v)));
-
-      updateDecisions(newDecisions);
-      // compliance_score deliberately NOT updated: code hasn't changed on Reject/Skip
-      setAnalysisResult({ ...analysisResult, violations: updatedViolations });
-      if (isFolderMode) {
-        // compliance_score is NOT passed here — only Accept/Manual/Re-analyze may change it
-        updateActiveFileItem({ violations: updatedViolations });
-      }
+    if(dec==='Accept'){
+      const data=await applyApproved('apply-patches',{source_code:workingCode,violations:targets},'Accept');
+      if(!alive.current)return;
+      setManualReviewKeys(new Set((data?.analysis?.violations ?? []).filter((v:RuleViolation)=>!v.patch_preview?.can_autopatch).map(violationStableKey)));
+      setBulkSummary({totalBefore:targets.length,count:data?.ops_applied ?? 0,skipped:data?.ops_rejected_overlap ?? 0,failed:data?0:targets.length,
+        manualReviewRequired:data?.ops_rejected_validation ?? 0, finalRemaining:data?.analysis?.violations.length ?? analysisResult.violations.length,
+        complianceScore:data?.analysis?.compliance_score ?? analysisResult.compliance_score,
+        reason:data?.conflicts?.join(' / '),error:data?undefined:'No verified changes were applied.'});
+    }else{
+      updateDecisions(Object.fromEntries(targets.map(v=>[violationStableKey(v),dec])));
       setSelectedViolation(null);
-      setBulkSummary({ count: targets.length, skipped: 0, failed: 0, complianceScore: analysisResult.compliance_score });
+      setBulkSummary({count:targets.length,skipped:0,failed:0,complianceScore:analysisResult.compliance_score});
     }
-
+    setBulkCurrentIndex(targets.length);
     setBulkPhase('summary');
-  }, [
-    analysisResult, decisions, workingCode,
-    updateDecisions, setWorkingCode, setAnalysisResult,
-    setSelectedViolation, isFolderMode, updateActiveFileItem,
-  ]);
-
-  const handleBulkMenuSelect = useCallback((item: BulkItem) => {
+  };
+  const handleBulkMenuSelect = (item: BulkItem) => {
     if (!analysisResult) return;
     setBulkMenuOpen(false);
 
@@ -632,31 +317,12 @@ const Violations = () => {
     setBulkCurrentIndex(0);
     setBulkSummary(null);
 
-    executeBulkActionParams(item.decision, item.severity);
-  }, [analysisResult, decisions, executeBulkActionParams]);
+    setBulkPhase('confirm');
+  };
 
-  const handleBulkConfirm = useCallback(() => executeBulkActionParams(bulkDecision, bulkSeverityFilter),
-    [executeBulkActionParams, bulkDecision, bulkSeverityFilter]);
+  const handleBulkConfirm = () => executeBulkActionParams(bulkDecision, bulkSeverityFilter);
   const handleBulkCancel  = useCallback(() => setBulkPhase('idle'), []);
-  const handleBulkClose   = useCallback(() => {
-    setBulkPhase('idle');
-    const opCount = bulkSummary?.count ?? 0;
-    const manualCount = bulkSummary?.manualReviewRequired ?? 0;
-    if (bulkDecision === 'Accept') {
-      if (manualCount > 0) {
-        setToastMessage(`Accepted ${opCount} violation${opCount !== 1 ? 's' : ''}. ${manualCount} manual-review violation${manualCount !== 1 ? 's' : ''} auto-selected.`);
-        if (analysisResult && analysisResult.violations.length > 0) {
-          setSelectedViolation(analysisResult.violations[0]);
-        }
-      } else {
-        setToastMessage(`Accept All complete: 100% compliance reached (${opCount} patches applied).`);
-      }
-    } else {
-      const noun = bulkDecision === 'Reject' ? 'Rejected' : 'Skipped';
-      const sev = bulkSeverityFilter === 'All' ? '' : `${bulkSeverityFilter} `;
-      setToastMessage(`${noun} ${opCount} ${sev}violation${opCount !== 1 ? 's' : ''}.`);
-    }
-  }, [bulkSummary, bulkDecision, bulkSeverityFilter, analysisResult, setSelectedViolation]);
+  const handleBulkClose = () => setBulkPhase('idle');
 
   if (!analysisResult) {
     return (
@@ -671,7 +337,7 @@ const Violations = () => {
   const metrics = getAnalysisMetrics();
 
   // Dynamic Bulk Action groups — only render categories that exist in active violations
-  const dynamicBulkGroups = useMemo(() => {
+  const dynamicBulkGroups = (() => {
     if (!analysisResult) return [];
     const active = analysisResult.violations.filter(v => !decisions[violationStableKey(v)]);
     if (active.length === 0) return [];
@@ -704,7 +370,7 @@ const Violations = () => {
         items: categories.map(c => ({ decision: 'Skip' as BulkDecision, severity: c.severity, label: c.label }))
       },
     ];
-  }, [analysisResult, decisions]);
+  })();
 
   const filteredViolations = analysisResult.violations.filter(v => {
     const matchesSearch   = v.rule_number.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -714,9 +380,11 @@ const Violations = () => {
     return matchesSearch && matchesSeverity;
   });
 
+  const selectedIndex=filteredViolations.findIndex(v=>v.stable_id===selectedViolation?.stable_id);
+  const moveFinding=(step:number)=>setSelectedViolation(filteredViolations[((selectedIndex<0?0:selectedIndex+step)+filteredViolations.length)%filteredViolations.length]);
   const acceptEnabled = (
     !!selectedViolation &&
-    !loadingPatch &&
+    canAutopatch && !applying && analysisResult.analysis_complete && !loadingPatch &&
     patchedCode !== '' &&
     patchedCode !== currentWorking
   );
@@ -736,6 +404,7 @@ const Violations = () => {
         onClose={handleBulkClose}
       />
 
+      <CodeChat key={analysisResult.file_name+'|'+workingCode} open={assistantOpen} close={()=>setAssistantOpen(false)} file={analysisResult.file_name} source={workingCode} findings={analysisResult.violations} rule={selectedViolation?.rule_number} proposed={manualMode?manualInput:patchedCode}/>
       {/* Toast */}
       {toastMessage && <Toast message={toastMessage} onDone={() => setToastMessage(null)} />}
 
@@ -746,7 +415,7 @@ const Violations = () => {
             <Folder className="w-5 h-5 text-sky-400 flex-shrink-0" />
             <span className="text-sm font-bold text-white">Active File ({folderName}):</span>
             <select
-              value={activeFileIndex}
+              disabled={applying} value={activeFileIndex}
               onChange={(e) => { setActiveFileIndex(Number(e.target.value)); setSelectedViolation(null); }}
               className="bg-slate-900 text-sm font-mono font-semibold text-white px-3 py-1.5 rounded-lg border border-slate-700 focus:outline-none focus:border-violet-500 cursor-pointer"
             >
@@ -757,16 +426,17 @@ const Violations = () => {
               ))}
             </select>
             <span className="text-xs text-slate-400 ml-auto font-mono">
-              Score: <span className="font-bold text-emerald-400">{fileList[activeFileIndex]?.compliance_score || 0}%</span>
+              Rules without findings: <span className="font-bold text-emerald-400">{analysisResult.analysis_complete ? analysisResult.compliance_score+"%" : "Incomplete"}</span>
             </span>
           </div>
         )}
 
+        {analysisResult.analysis_complete === false && <p role="status" className="text-amber-300">INCOMPLETE — {analysisResult.error || [...(analysisResult.limitations ?? []),...Object.values(analysisResult.rule_failures ?? {})].join(' ')}</p>}
         {/* Header row */}
         <div className="flex justify-between items-end">
           <div>
             <h2 className="text-3xl font-bold tracking-tight text-white mb-1">Violations Review</h2>
-            <p className="text-slate-400">Human-in-the-loop review of AI-proposed compliance patches.</p>
+            <p className="text-slate-400">Review deterministic findings and proposed source changes.</p>
           </div>
           <div className="flex items-center gap-3 text-xs text-slate-400">
             <span className="text-emerald-400 font-semibold">{metrics.accepted} Accepted</span>
@@ -778,7 +448,7 @@ const Violations = () => {
             {/* Bulk Actions */}
             <div className="relative ml-2" ref={bulkMenuRef}>
               <button
-                onClick={() => setBulkMenuOpen(prev => !prev)}
+                disabled={applying || reanalyzing} onClick={() => setBulkMenuOpen(prev => !prev)}
                 className="flex items-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition-colors text-sm font-medium"
               >
                 <Zap className="w-4 h-4 text-violet-400" />
@@ -824,10 +494,11 @@ const Violations = () => {
               </AnimatePresence>
             </div>
 
+            <button className="rounded-lg px-3 py-2 bg-slate-700" onClick={()=>setAssistantOpen(true)}>Ask about code</button>
             {/* Re-analyze */}
             <button
               onClick={handleReAnalyze}
-              disabled={reanalyzing}
+              disabled={reanalyzing || applying}
               className="flex items-center gap-2 px-4 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-lg transition-colors text-sm font-medium disabled:opacity-50"
             >
               <RefreshCw className={`w-4 h-4 ${reanalyzing ? 'animate-spin' : ''}`} />
@@ -845,6 +516,7 @@ const Violations = () => {
                   <Terminal className="w-4 h-4 text-violet-400" />
                   Issues ({filteredViolations.length}/{analysisResult.violations.length})
                 </h3>
+                <div className="flex gap-1"><button aria-label="Previous finding" disabled={filteredViolations.length<2} className="px-2 rounded bg-slate-700" onClick={()=>moveFinding(-1)}>‹</button><button aria-label="Next finding" disabled={filteredViolations.length<2} className="px-2 rounded bg-slate-700" onClick={()=>moveFinding(1)}>›</button></div>
               </div>
               <div className="relative">
                 <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
@@ -883,7 +555,7 @@ const Violations = () => {
               {filteredViolations.length === 0 ? (
                 <div className="p-4 text-center text-slate-500 text-sm">
                   {analysisResult.violations.length === 0
-                    ? '✅ All violations have been reviewed.'
+                    ? (analysisResult.analysis_complete ? 'No findings in the implemented checks.' : 'Analysis incomplete.')
                     : 'No matching violations.'}
                 </div>
               ) : (
@@ -916,8 +588,8 @@ const Violations = () => {
                       </div>
                       <div className="text-sm font-semibold text-slate-200 line-clamp-1">{violation.rule_name}</div>
                       <div className="text-xs text-slate-400 mt-1 flex items-center gap-1">
-                        <Code className="w-3 h-3" /> Line {violation.line}
-                        {dec && <span className={`ml-auto text-[10px] font-bold ${dec === 'Accept' ? 'text-emerald-400' : dec === 'Reject' ? 'text-red-400' : dec === 'Manual' ? 'text-amber-400' : 'text-slate-400'}`}>{dec}</span>}
+                        <Code className="w-3 h-3" /> <span>Line {violation.line}</span>
+                        {dec && <span className={`ml-auto text-[10px] font-bold ${dec === 'Accept' ? 'text-emerald-400' : dec === 'Reject' ? 'text-red-400' : dec === 'Manual' ? 'text-amber-400' : 'text-slate-400'}`}>{dec === 'Skip' ? 'Skipped · unresolved' : dec === 'Reject' ? 'Rejected · unresolved' : dec}</span>}
                       </div>
                     </div>
                   );
@@ -950,6 +622,16 @@ const Violations = () => {
 
                 {selectedViolation && !manualMode ? (
                   <DiffEditor
+                    keepCurrentOriginalModel
+                    keepCurrentModifiedModel
+                    onMount={instance => {
+                      const models = instance.getModel();
+                      instance.onDidDispose(() => queueMicrotask(() => {
+                        models?.original.dispose();
+                        models?.modified.dispose();
+                      }));
+                      setDiff(instance);
+                    }}
                     height="100%"
                     language="c"
                     theme="vs-dark"
@@ -993,7 +675,7 @@ const Violations = () => {
                       className="flex-1 w-full min-h-[260px] bg-slate-950 text-slate-100 font-mono text-sm p-4 rounded-xl border border-slate-700 focus:outline-none focus:border-violet-500 resize-none shadow-inner"
                       placeholder="Modify source code..."
                       value={manualInput}
-                      onChange={e => setManualInput(e.target.value)}
+                      onChange={e => {setManualInput(e.target.value); if(selectedViolation) setManualCode(violationStableKey(selectedViolation),e.target.value)}}
                     />
                   </div>
                 ) : (
@@ -1013,7 +695,7 @@ const Violations = () => {
                   if (e.target === aiBackdropRef.current) setExplanation('');
                 }}
               >
-                <div className="glass-panel w-full max-w-4xl max-h-[85vh] overflow-y-auto custom-scrollbar bg-slate-900 border border-violet-500/40 rounded-2xl shadow-2xl p-6 space-y-4 relative">
+                <div className="glass-panel w-full max-w-xl max-h-[85vh] overflow-y-auto custom-scrollbar bg-slate-900 border border-violet-500/40 rounded-2xl shadow-2xl p-6 space-y-4 relative">
                   <div className="flex items-center justify-between border-b border-slate-700/60 pb-3">
                     <div className="flex items-center gap-2">
                       <div className="p-2 bg-violet-500/20 text-violet-300 rounded-lg">
@@ -1021,14 +703,14 @@ const Violations = () => {
                       </div>
                       <div>
                         <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                          MISRA AI Engineering Assistant Analysis
+                          Finding explained
                           {selectedViolation && (
                             <span className="px-2 py-0.5 text-xs bg-violet-500/20 text-violet-300 rounded-full border border-violet-500/30 font-mono">
                               Rule {selectedViolation.rule_number}
                             </span>
                           )}
                         </h4>
-                        <p className="text-xs text-slate-400">Deterministic AST Traversal & Safety Impact Assessment</p>
+                        <p className="text-xs text-slate-400">TinyLlama · source evidence</p>
                       </div>
                     </div>
                     <div className="flex items-center gap-3">
@@ -1047,110 +729,12 @@ const Violations = () => {
                     </div>
                   </div>
 
-                  {structuredAiData && (structuredAiData.is_available === false || structuredAiData.success === false) ? (
-                    <div className="p-6 bg-amber-950/40 border border-amber-500/30 rounded-xl space-y-3">
-                      <div className="flex items-center gap-2 text-amber-400 font-bold text-sm">
-                        <AlertCircle className="w-5 h-5" />
-                        AI Explanation Unavailable
-                      </div>
-                      <p className="text-xs text-slate-300 leading-relaxed">
-                        AI explanation is currently unavailable because TinyLlama/Ollama is offline. Please start Ollama (`ollama serve`) and try again.
-                      </p>
-                      {structuredAiData.error && (
-                        <div className="p-2.5 bg-slate-900/90 rounded border border-amber-500/20 font-mono text-[11px] text-amber-300">
-                          Status: {structuredAiData.error}
-                        </div>
-                      )}
-                    </div>
-                  ) : structuredAiData ? (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-                      {/* What AI Found */}
-                      <div className="p-3 bg-slate-800/60 rounded-xl border border-slate-700/50 space-y-1">
-                        <div className="font-bold text-violet-300 flex items-center gap-1.5">
-                          🔍 What AI Found
-                        </div>
-                        <p className="text-slate-300 leading-relaxed">{structuredAiData.what_ai_found}</p>
-                      </div>
-
-                      {/* Why It Matters */}
-                      <div className="p-3 bg-slate-800/60 rounded-xl border border-slate-700/50 space-y-1">
-                        <div className="font-bold text-amber-400 flex items-center gap-1.5">
-                          ⚠ Why It Matters
-                        </div>
-                        <p className="text-slate-300 leading-relaxed">{structuredAiData.why_it_matters}</p>
-                      </div>
-
-                      {/* MISRA Summary */}
-                      <div className="p-3 bg-slate-800/60 rounded-xl border border-slate-700/50 space-y-1">
-                        <div className="font-bold text-sky-400 flex items-center gap-1.5">
-                          📖 MISRA Requirement
-                        </div>
-                        <p className="text-slate-300 leading-relaxed">{structuredAiData.misra_summary}</p>
-                      </div>
-
-                      {/* AI Analysis */}
-                      <div className="p-3 bg-slate-800/60 rounded-xl border border-slate-700/50 space-y-1">
-                        <div className="font-bold text-indigo-300 flex items-center gap-1.5">
-                          🧠 AI AST Analysis
-                        </div>
-                        <p className="text-slate-300 leading-relaxed">{structuredAiData.ai_analysis}</p>
-                      </div>
-
-                      {/* Recommended Fix */}
-                      <div className="md:col-span-2 p-3 bg-slate-800/80 rounded-xl border border-emerald-500/30 space-y-2">
-                        <div className="font-bold text-emerald-400 flex items-center gap-1.5">
-                          💡 Recommended Fix & Rationale
-                        </div>
-                        <p className="text-slate-300 leading-relaxed">{structuredAiData.why_fix_works}</p>
-                        {structuredAiData.recommended_fix && (
-                          <div className="p-2 bg-slate-950 rounded border border-emerald-500/20 font-mono text-emerald-300 text-xs">
-                            <code>{structuredAiData.recommended_fix}</code>
-                          </div>
-                        )}
-                        {structuredAiData.alternative_fixes?.length > 0 && (
-                          <div className="pt-1 text-[11px] text-slate-400">
-                            <span className="font-bold text-slate-300">Alternative Fixes:</span>
-                            <ul className="list-disc list-inside mt-1 space-y-0.5 text-slate-300">
-                              {structuredAiData.alternative_fixes.map((alt: string, i: number) => (
-                                <li key={i}>{alt}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Impact Analysis Grid */}
-                      <div className="md:col-span-2 p-3 bg-slate-800/60 rounded-xl border border-slate-700/50">
-                        <div className="font-bold text-violet-300 flex items-center gap-1.5 mb-2">
-                          ⚖ Impact Analysis
-                        </div>
-                        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px]">
-                          <div className="p-2 bg-slate-900/80 rounded border border-slate-700">
-                            <span className="text-slate-400 block font-sans">Runtime:</span>
-                            <span className="font-bold text-emerald-400 font-mono">{structuredAiData.impact_analysis?.runtime || '0% penalty'}</span>
-                          </div>
-                          <div className="p-2 bg-slate-900/80 rounded border border-slate-700">
-                            <span className="text-slate-400 block font-sans">Memory:</span>
-                            <span className="font-bold text-emerald-400 font-mono">{structuredAiData.impact_analysis?.memory || '0 bytes'}</span>
-                          </div>
-                          <div className="p-2 bg-slate-900/80 rounded border border-slate-700">
-                            <span className="text-slate-400 block font-sans">Compilation:</span>
-                            <span className="font-bold text-sky-400 font-mono">{structuredAiData.impact_analysis?.compilation || 'Clean build'}</span>
-                          </div>
-                          <div className="p-2 bg-slate-900/80 rounded border border-slate-700">
-                            <span className="text-slate-400 block font-sans">Compliance:</span>
-                            <span className="font-bold text-violet-300 font-mono">{structuredAiData.impact_analysis?.compliance || '+10% Gain'}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-sm text-slate-300 whitespace-pre-wrap">{explanation}</p>
-                  )}
+                  {structuredAiData ? <div className="brief-explanation"><code>{selectedViolation?.file} · line {selectedViolation?.line}</code><p>{structuredAiData.finding}</p><h5>Proposed change</h5><p>{structuredAiData.fix}</p></div> : <p role="alert">{explanation}</p>}
                 </div>
               </div>
             )}
 
+            {selectedViolation && <p role="note" className="px-3 text-xs text-slate-300">{noPatchReason || selectedViolation.patch_preview?.explanation}</p>}
             {/* Action Bar */}
             <div className="glass-panel p-4 flex gap-4 justify-between items-center bg-slate-800/40">
               <button
@@ -1171,7 +755,7 @@ const Violations = () => {
                       <X className="w-4 h-4" /> Cancel
                     </button>
                     <button
-                      onClick={() => handleDecision('Manual')}
+                      disabled={applying} onClick={() => handleDecision('Manual')}
                       className="flex items-center gap-2 px-4 py-2 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 rounded-lg transition-colors text-sm font-medium"
                     >
                       <Check className="w-4 h-4" /> Confirm Manual Fix
@@ -1181,21 +765,21 @@ const Violations = () => {
                   <>
                     <button
                       onClick={() => handleDecision('Skip')}
-                      disabled={!selectedViolation}
+                      disabled={!selectedViolation || applying || reanalyzing}
                       className="flex items-center gap-2 px-4 py-2 bg-slate-700 hover:bg-slate-600 text-white rounded-lg transition-colors text-sm font-medium disabled:opacity-50"
                     >
                       <SkipForward className="w-4 h-4" /> Skip
                     </button>
                     <button
                       onClick={() => handleDecision('Reject')}
-                      disabled={!selectedViolation}
+                      disabled={!selectedViolation || applying || reanalyzing}
                       className="flex items-center gap-2 px-4 py-2 bg-red-500/20 text-red-400 hover:bg-red-500/30 rounded-lg transition-colors text-sm font-medium disabled:opacity-50"
                     >
                       <X className="w-4 h-4" /> Reject
                     </button>
                     <button
                       onClick={startManualFix}
-                      disabled={!selectedViolation}
+                      disabled={!selectedViolation || applying || reanalyzing}
                       className="flex items-center gap-2 px-4 py-2 bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 rounded-lg transition-colors text-sm font-medium disabled:opacity-50"
                     >
                       <Edit3 className="w-4 h-4" /> Manual Fix

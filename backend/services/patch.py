@@ -3,7 +3,7 @@ patch.py  —  Thin adapter shim over the new offset-based patch engine.
 
 All real logic lives in backend.services.patch_engine.
 This module exists only to preserve the PatchService interface expected by
-backend/api/main.py's /api/preview-patch endpoint.
+legacy in-process tests. REST previews are handled by the MCP workflow.
 """
 
 from typing import Optional

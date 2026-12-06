@@ -13,10 +13,7 @@ interface FolderSelectionInfo {
 
 const Analysis = () => {
   const {
-    setAnalysisResult,
-    setOriginalCode,
-    setAllViolations,
-    setWorkingCode,
+    beginSingle,
     addRecentScan,
     setActiveTab,
     resetSession,
@@ -54,28 +51,18 @@ const Analysis = () => {
       });
 
       if (!response.ok) {
-        throw new Error('Analysis failed.');
+        throw new Error((await response.json()).detail || 'Analysis failed.');
       }
 
       const data = await response.json();
-      if (!data.success) {
-        throw new Error(data.error || 'Unknown analysis error.');
-      }
-
-      resetSession();
-      setOriginalCode(data.source_code);
-      // Set immutable baseline violations — called once after initial analysis
-      setAllViolations(data.violations);
-      // Initialize authoritative working copy to original source
-      setWorkingCode(data.source_code);
-      setAnalysisResult(data);
+      beginSingle(data);
 
       addRecentScan({
         id: Date.now(),
         file: file.name,
         score: data.compliance_score,
         time: 'Just now',
-        status: data.violations.length === 0 ? 'Compliant' : 'Violations',
+        status: !data.analysis_complete ? 'Incomplete' : data.violations.length === 0 ? 'No findings' : 'Violations',
         violations: data.violations.length,
       });
 
@@ -132,20 +119,23 @@ const Analysis = () => {
       for (const file of folderInfo.cFiles) {
         const formData = new FormData();
         formData.append('file', file);
+        formData.append('relative_path', file.webkitRelativePath.split('/').slice(1).join('/') || file.name);
 
         const response = await fetch('http://localhost:8000/api/upload', {
           method: 'POST',
           body: formData,
         });
 
-        if (response.ok) {
+        if (!response.ok) throw new Error(file.name + ": " + ((await response.json()).detail || response.statusText));
+        {
           const data = await response.json();
-          if (data.success) {
+          {
             const relPath = file.webkitRelativePath
               ? file.webkitRelativePath.replace(`${folderInfo.folderName}/`, '')
               : file.name;
 
             analyzedItems.push({
+              ...data,
               file_name: relPath,
               original_code: data.source_code,
               // Single authoritative working copy — initially equals original
@@ -180,7 +170,7 @@ const Analysis = () => {
         file: `${folderInfo.folderName} (${analyzedItems.length} C files)`,
         score: totalScore,
         time: 'Just now',
-        status: totalVios === 0 ? 'Compliant' : 'Violations',
+        status: analyzedItems.some(f => !f.analysis_complete) ? 'Incomplete' : totalVios === 0 ? 'No findings' : 'Violations',
         violations: totalVios,
       });
 
@@ -196,7 +186,7 @@ const Analysis = () => {
     <div className="h-full flex flex-col gap-6 p-2">
       <div>
         <h2 className="text-3xl font-bold tracking-tight text-white mb-1">Source Code Analysis</h2>
-        <p className="text-slate-400">Upload single C files or an entire folder to verify MISRA C:2012 compliance.</p>
+        <p className="text-slate-400">Upload single C files or an entire folder to run the ten implemented MISRA C:2012 checks.</p>
       </div>
 
       <div className="flex-1 glass-panel flex flex-col items-center justify-center p-8 border-dashed border-2 border-slate-600/50 hover:border-violet-500/50 transition-colors relative">

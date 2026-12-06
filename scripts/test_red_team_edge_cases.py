@@ -5,7 +5,7 @@ Adversarial edge-case testing against FastAPI backend:
 1. Empty file upload
 2. Invalid C syntax
 3. UTF-8 BOM handling
-4. Very large file (10,000+ lines)
+4. Generated file with 5,000 function definitions
 5. Malformed JSON payloads
 6. Duplicate file uploads
 """
@@ -25,7 +25,9 @@ class TestRedTeamEdgeCases(unittest.TestCase):
         data = r.json()
         if r.status_code == 200:
             self.assertEqual(data.get("violations"), [])
-            self.assertEqual(data.get("compliance_score"), 100.0)
+            self.assertFalse(data["analysis_complete"])
+            self.assertFalse(data["parse_valid"])
+            self.assertTrue(data["error"])
 
     def test_invalid_c_syntax(self):
         """Upload malformed C code — must handle parse error gracefully without crashing server."""
@@ -45,18 +47,13 @@ class TestRedTeamEdgeCases(unittest.TestCase):
         self.assertTrue(data.get("success"))
 
     def test_very_large_file(self):
-        """Upload a 5,000 line C file — must process in under 5 seconds."""
+        """Upload 5,000 generated function definitions; assert successful analysis without a timing guarantee."""
         large_lines = ["int g_var = 0;\n"] + [f"int func_{i}(int a) {{ return a + {i}; }}\n" for i in range(5000)]
         large_code = "".join(large_lines).encode("utf-8")
         r = requests.post(f"{BASE_URL}/api/upload", files={"file": ("very_large.c", large_code, "text/plain")})
         self.assertEqual(r.status_code, 200)
         data = r.json()
         self.assertTrue(data.get("success"))
-
-    def test_malformed_report_payload(self):
-        """Send malformed JSON payload to /api/generate-report — must return 422 Unprocessable Content."""
-        r = requests.post(f"{BASE_URL}/api/generate-report", json={"invalid_field": True})
-        self.assertEqual(r.status_code, 422)
 
     def test_apply_patches_with_empty_violations(self):
         """Send apply-patches with empty violations list — must return unchanged source code."""
@@ -74,24 +71,8 @@ class TestRedTeamEdgeCases(unittest.TestCase):
         self.assertEqual(r.status_code, 413)
 
     def test_path_traversal_sanitization(self):
-        """Send path traversal filename in generate-report payload — output PDF filename must be sanitized."""
-        payload = {
-            "file_name": "../../etc/passwd.c",
-            "original_code": "int x = 0;",
-            "corrected_code": "int x = 0;",
-            "violations": [],
-            "decisions": {},
-            "compliance_score": 100.0,
-            "remaining_violations_count": 0,
-        }
-        r = requests.post(f"{BASE_URL}/api/generate-report", json=payload)
-        self.assertEqual(r.status_code, 200)
-        data = r.json()
-        self.assertTrue(data["success"])
-        pdf_name = data["pdf_report_filename"]
-        self.assertNotIn("..", pdf_name)
-        self.assertNotIn("/", pdf_name)
-        self.assertNotIn("\\", pdf_name)
+        r=requests.post(f"{BASE_URL}/api/download-zip",json={"folder_name":"test","files":[{"file_name":"../escape.c","corrected_code":"int x;"}]})
+        self.assertEqual(r.status_code,422)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

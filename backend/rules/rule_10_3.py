@@ -2,6 +2,7 @@ from backend.rules.base import BaseRule
 from backend.models.violation import RuleViolation
 from backend.services.parser import CParserService
 from pycparser.c_ast import NodeVisitor, Decl, Assignment, Return, ID, Constant, Cast, FuncCall, IdentifierType
+from pycparser import c_ast
 import re
 
 # Essential type categories as defined by MISRA C:2012
@@ -81,8 +82,14 @@ def clean_type_name(type_node) -> str:
         return " ".join(type_node.names)
     return 'int'
 
+def literal_value(text):
+    digits = text.rstrip("uUlL")
+    return int(digits, 8 if re.fullmatch(r"0[0-7]+",digits) else 0)
+
+
 class EssentialTypeEvaluator:
-    def __init__(self, var_types, func_return_types):
+    def __init__(self, var_types, func_return_types, members=None):
+        self.members=members or {}
         self.var_types = var_types
         self.func_return_types = func_return_types
 
@@ -113,6 +120,16 @@ class EssentialTypeEvaluator:
         if node is None:
             return EssentialType(EssentialType.CATEGORY_SIGNED, 32)
 
+        if isinstance(node,c_ast.ArrayRef) and isinstance(node.name,ID):
+            return self.get_essential_type(self.var_types.get(node.name.name,"int"))
+
+        if isinstance(node,c_ast.StructRef):
+            obj=node.name.name if isinstance(node.name,c_ast.ArrayRef) else node.name
+            if isinstance(obj,ID) and isinstance(node.field,ID):
+                field_type=self.members.get((self.var_types.get(obj.name),node.field.name))
+                if field_type:
+                    return self.get_essential_type(field_type)
+
         if isinstance(node, Cast):
             t_str = clean_type_name(node.to_type)
             return self.get_essential_type(t_str)
@@ -128,16 +145,17 @@ class EssentialTypeEvaluator:
             return EssentialType(EssentialType.CATEGORY_SIGNED, 32)
 
         if isinstance(node, Constant):
-            if node.type == 'int':
+            if 'int' in node.type or 'long' in node.type:
                 val_str = str(node.value).lower()
                 # Determine category and width from suffix
                 if 'u' in val_str:
-                    width = 64 if 'll' in val_str or 'l' in val_str else 32
+                    number=literal_value(val_str)
+                    width=next((w for w in (8,16,32,64) if number < 1<<w),64)
                     return EssentialType(EssentialType.CATEGORY_UNSIGNED, width)
                 else:
                     # Check if constant fits in char/short (MISRA exception for constant initializers)
                     try:
-                        val = int(node.value, 0)
+                        val = literal_value(node.value)
                         if -128 <= val <= 127:
                             return EssentialType(EssentialType.CATEGORY_SIGNED, 8)
                         elif -32768 <= val <= 32767:
@@ -145,7 +163,7 @@ class EssentialTypeEvaluator:
                     except ValueError:
                         pass
                     return EssentialType(EssentialType.CATEGORY_SIGNED, 32)
-            elif node.type == 'double':
+            elif node.type in ('float','double','long double'):
                 val_str = str(node.value).lower()
                 width = 32 if val_str.endswith('f') else 64
                 return EssentialType(EssentialType.CATEGORY_FLOATING, width)
@@ -154,6 +172,8 @@ class EssentialTypeEvaluator:
 
         # Binary operations (Integer Promotions)
         if hasattr(node, 'left') and hasattr(node, 'right'):
+            if node.op in ('<','>','<=','>=','==','!=','&&','||'):
+                return EssentialType(EssentialType.CATEGORY_BOOLEAN,1)
             t_left = self.evaluate(node.left)
             t_right = self.evaluate(node.right)
             
@@ -189,26 +209,40 @@ class EssentialTypeVisitor(NodeVisitor):
         self.file_name = file_name
         self.violations = []
         self.var_types = {}
+        self.members = {}
         self.func_return_types = {}
         self.current_function = None
+
+    def visit_Typedef(self,node):
+        definition=getattr(node.type,"type",None)
+        if isinstance(definition,(c_ast.Struct,c_ast.Union)):
+            for member in definition.decls or []:
+                self.members[node.name,member.name]=clean_type_name(member.type)
 
     def visit_FuncDef(self, node):
         func_name = node.decl.name
         ret_type = clean_type_name(node.decl.type.type)
         self.func_return_types[func_name] = ret_type
         
+        previous_types = self.var_types.copy()
         prev_func = self.current_function
         self.current_function = func_name
         
         # Parameters
         if node.decl.type and hasattr(node.decl.type, 'args') and node.decl.type.args:
             for p in node.decl.type.args.params or []:
-                if p.name:
+                if getattr(p, 'name', None):
                     p_type = clean_type_name(p.type)
                     self.var_types[p.name] = p_type
                     
         self.generic_visit(node)
         self.current_function = prev_func
+        self.var_types = previous_types
+
+    def visit_Compound(self,node):
+        previous=self.var_types.copy()
+        self.generic_visit(node)
+        self.var_types=previous
 
     def visit_Decl(self, node):
         # Record variable type
@@ -219,8 +253,14 @@ class EssentialTypeVisitor(NodeVisitor):
                 
                 # Check for narrowing in initialization
                 if node.init and not isinstance(node.init, Cast):
-                    evaluator = EssentialTypeEvaluator(self.var_types, self.func_return_types)
+                    evaluator = EssentialTypeEvaluator(self.var_types, self.func_return_types, self.members)
                     lhs_type = evaluator.get_essential_type(v_type)
+                    if isinstance(node.type,c_ast.ArrayDecl) and isinstance(node.init,c_ast.InitList):
+                        # Compare each element to its destination instead of assigning a scalar type to the list.
+                        elems=[evaluator.evaluate(e) for e in node.init.exprs]
+                        if all(e.category==lhs_type.category and e.width<=lhs_type.width for e in elems):
+                            self.generic_visit(node)
+                            return
                     rhs_type = evaluator.evaluate(node.init)
                     
                     # Narrowing assignment violation
@@ -231,7 +271,7 @@ class EssentialTypeVisitor(NodeVisitor):
                         fits = False
                         if isinstance(node.init, Constant) and node.init.type in ('int', 'char') and lhs_type.category in (EssentialType.CATEGORY_SIGNED, EssentialType.CATEGORY_UNSIGNED, EssentialType.CATEGORY_CHARACTER):
                             try:
-                                val = int(node.init.value, 0) if node.init.type == 'int' else (ord(node.init.value.strip("'")[0]) if len(node.init.value.strip("'")) > 0 else 0)
+                                val = literal_value(node.init.value) if node.init.type == 'int' else (ord(node.init.value.strip("'")[0]) if len(node.init.value.strip("'")) > 0 else 0)
                                 if lhs_type.category in (EssentialType.CATEGORY_SIGNED, EssentialType.CATEGORY_CHARACTER):
                                     if lhs_type.width == 8 and -128 <= val <= 127: fits = True
                                     elif lhs_type.width == 16 and -32768 <= val <= 32767: fits = True
@@ -275,7 +315,7 @@ class EssentialTypeVisitor(NodeVisitor):
                             code_snippet=snippet,
                             reason=f"The variable '{node.name}' of essential type '{lhs_type}' is initialized with an expression of type '{rhs_type}' which is wider or has a different category. To comply with MISRA Rule 10.3, an explicit cast is required.",
                             suggested_fix=suggested_fix,
-                            confidence=1.0
+
                         ))
                             
         self.generic_visit(node)
@@ -289,7 +329,7 @@ class EssentialTypeVisitor(NodeVisitor):
             v_type = self.var_types.get(var_name)
             
             if v_type:
-                evaluator = EssentialTypeEvaluator(self.var_types, self.func_return_types)
+                evaluator = EssentialTypeEvaluator(self.var_types, self.func_return_types, self.members)
                 lhs_type = evaluator.get_essential_type(v_type)
                 rhs_type = evaluator.evaluate(node.rvalue)
                 
@@ -297,7 +337,7 @@ class EssentialTypeVisitor(NodeVisitor):
                     # Special check: allow constant integer values to assign to narrow types if they fit
                     if isinstance(node.rvalue, Constant) and node.rvalue.type in ('int', 'char') and lhs_type.category in (EssentialType.CATEGORY_SIGNED, EssentialType.CATEGORY_UNSIGNED, EssentialType.CATEGORY_CHARACTER):
                         try:
-                            val = int(node.rvalue.value, 0) if node.rvalue.type == 'int' else (ord(node.rvalue.value.strip("'")[0]) if len(node.rvalue.value.strip("'")) > 0 else 0)
+                            val = literal_value(node.rvalue.value) if node.rvalue.type == 'int' else (ord(node.rvalue.value.strip("'")[0]) if len(node.rvalue.value.strip("'")) > 0 else 0)
                             if lhs_type.category in (EssentialType.CATEGORY_SIGNED, EssentialType.CATEGORY_CHARACTER):
                                 if lhs_type.width == 8 and -128 <= val <= 127: return
                                 if lhs_type.width == 16 and -32768 <= val <= 32767: return
@@ -341,7 +381,7 @@ class EssentialTypeVisitor(NodeVisitor):
                         code_snippet=snippet,
                         reason=f"Assigning an expression of essential type '{rhs_type}' to variable '{var_name}' of narrower/different essential type '{lhs_type}' requires an explicit cast to comply with MISRA Rule 10.3.",
                         suggested_fix=suggested_fix,
-                        confidence=1.0
+
                     ))
 
     def visit_Return(self, node):
@@ -351,7 +391,7 @@ class EssentialTypeVisitor(NodeVisitor):
         if node.expr and self.current_function and not isinstance(node.expr, Cast):
             ret_type = self.func_return_types.get(self.current_function)
             if ret_type and ret_type != 'void':
-                evaluator = EssentialTypeEvaluator(self.var_types, self.func_return_types)
+                evaluator = EssentialTypeEvaluator(self.var_types, self.func_return_types, self.members)
                 lhs_type = evaluator.get_essential_type(ret_type)
                 rhs_type = evaluator.evaluate(node.expr)
                 
@@ -379,7 +419,7 @@ class EssentialTypeVisitor(NodeVisitor):
                         code_snippet=snippet,
                         reason=f"Function '{self.current_function}' returns type '{ret_type}' (essential type '{lhs_type}'), but the return statement evaluates to type '{rhs_type}' without a cast, violating MISRA Rule 10.3.",
                         suggested_fix=suggested_fix,
-                        confidence=1.0
+
                     ))
 
 class Rule_10_3(BaseRule):
@@ -401,7 +441,7 @@ class Rule_10_3(BaseRule):
 
     @property
     def description(self) -> str:
-        return "The value of an expression shall not be assigned to an object with a narrower essential type or of a different essential type category without an explicit cast."
+        return "Checks a subset of initializers, assignments and returns for narrower or different essential types using modeled widths."
 
     def analyze(self, ast, source_code: str, file_name: str) -> list[RuleViolation]:
         source_lines = source_code.splitlines()

@@ -44,7 +44,9 @@ void process_data(int param_a, int unused_param) {
         for r in ALL_RULES:
             re_violations.extend(r.analyze(ast_re, patched, "sample.c"))
         # All auto‑patchable violations should be eliminated
-        self.assertEqual(len(re_violations), 0, f"Remaining violations after bulk accept: {re_violations}")
+        self.assertEqual([v.rule_number for v in re_violations], ["8.7"])
+        self.assertEqual(result.ops_applied, 3)
+        self.assertEqual(result.ops_rejected_validation, 1)
 
 if __name__ == "__main__":
     unittest.main()

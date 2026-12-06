@@ -92,6 +92,15 @@ export function violationStableKey(v: RuleViolation): string {
 
 // ─── Analysis result ────────────────────────────────────────────────────────
 export interface AnalysisResult {
+  analysis_complete?: boolean;
+  parse_valid?: boolean;
+  source_digest?: string;
+  limitations?: string[];
+  rule_failures?: Record<string, string>;
+  receipts?: Record<string, unknown>[];
+  failed_attempts?: number;
+  explanations?: Record<string, unknown>[];
+
   success: boolean;
   file_name: string;
   source_code: string;
@@ -128,10 +137,10 @@ export const ALL_10_MISRA_RULES: RuleInfo[] = [
     rule_name: 'No dead code',
     severity: 'Required',
     category: 'Unused Code',
-    description: 'There shall be no dead or unreachable code.',
-    detection_logic: 'Identifies statements without side effects (e.g. x + 1;) or statements executed after an unconditional return.',
-    auto_fix_policy: 'Auto-Patchable: Removes the side-effect-free statement or unreachable line.',
-    example_violation: 'int test(int x) {\n    x + 1; // Violation: statement has no side effect\n    return x;\n    x = 10; // Violation: unreachable code\n}',
+    description: 'Checks discarded expressions without observed side effects; full reachability analysis is not implemented.',
+    detection_logic: 'Checks reachable expression statements with constants, ordinary scalar reads and supported pure operators.',
+    auto_fix_policy: 'Proposes removing an isolated expression when its source spelling matches AST evidence.',
+    example_violation: 'int test(int x) {\n    x + 1; // Violation: statement has no side effect\n    return x;\n}',
     compliant_example: 'int test(int x) {\n    int y = x + 1;\n    return y;\n}',
   },
   {
@@ -150,9 +159,9 @@ export const ALL_10_MISRA_RULES: RuleInfo[] = [
     rule_name: 'Octal constants shall not be used',
     severity: 'Required',
     category: 'Literals',
-    description: 'Octal constants and octal escape sequences shall not be used.',
+    description: 'Checks octal integer constants; octal escape sequences are not checked.',
     detection_logic: 'Detects integer literals starting with a leading zero (e.g. 077).',
-    auto_fix_policy: 'Auto-Patchable: Converts octal literal to decimal representation (e.g. 63).',
+    auto_fix_policy: 'Converts supported octal integer tokens to decimal; target-dependent literal types require review.',
     example_violation: 'int mask = 077; // Violation: octal literal',
     compliant_example: 'int mask = 63; // Compliant: decimal literal',
   },
@@ -162,21 +171,21 @@ export const ALL_10_MISRA_RULES: RuleInfo[] = [
     severity: 'Required',
     category: 'Declarations',
     description: 'A compatible declaration shall be visible when an object or function with external linkage is defined.',
-    detection_logic: 'Checks global functions and variables for a preceding visible prototype declaration.',
-    auto_fix_policy: 'Auto-Patchable: Prepends a matching prototype declaration above the definition.',
+    detection_logic: 'Checks non-static function definitions other than main against preceding prototypes; object declarations are not covered.',
+    auto_fix_policy: 'Inserts a prototype for supported single-line definitions; conflicting declarations need review.',
     example_violation: 'int add(int a, int b) { return a + b; } // Violation: missing prototype',
     compliant_example: 'int add(int a, int b);\nint add(int a, int b) { return a + b; }',
   },
   {
     rule_number: '8.7',
-    rule_name: 'Block scope or internal linkage',
+    rule_name: 'External linkage review',
     severity: 'Advisory',
     category: 'Declarations',
-    description: 'Functions and objects should be declared at block scope if accessed by only one function.',
-    detection_logic: 'Identifies global variables accessed only within a single function scope.',
-    auto_fix_policy: 'Auto-Patchable: Prepends the static storage class specifier to limit scope.',
-    example_violation: 'int file_local_var = 0; // Violation: single-use global',
-    compliant_example: 'static int file_local_var = 0; // Compliant: internal linkage',
+    description: 'Objects referenced in this translation unit may need internal linkage; other translation units must be reviewed.',
+    detection_logic: 'Flags non-static, non-extern global objects referenced in the analyzed translation unit.',
+    auto_fix_policy: 'May propose static for a supported initialized object in a file with main; uploaded peer references block the proposal. Confirm other consumers manually.',
+    example_violation: 'int file_local_var = 0; // Candidate: external linkage; confirm project references',
+    compliant_example: 'static int file_local_var = 0; // Internal linkage, if no other translation unit needs it',
   },
   {
     rule_number: '10.3',
@@ -184,10 +193,10 @@ export const ALL_10_MISRA_RULES: RuleInfo[] = [
     severity: 'Required',
     category: 'Types',
     description: 'The value of an expression shall not be assigned to an object with a narrower essential type.',
-    detection_logic: 'Detects implicit narrowing assignments where expression value is assigned to a smaller essential type.',
-    auto_fix_policy: 'Partial Auto-Patch: Safe explicit casts (target_type)expr applied automatically; semantic conversions left for manual review.',
+    detection_logic: 'Approximates type categories and widths for initializers, assignments and returns; target ABI and complex types are not fully modeled.',
+    auto_fix_policy: 'Proposes an explicit widening integer cast for supported cases; lossy conversions need range and target review.',
     example_violation: 'int x = 1000;\nshort s = x; // Violation: implicit narrowing cast',
-    compliant_example: 'int x = 1000;\nshort s = (short)x; // Compliant: explicit cast',
+    compliant_example: 'int x = 1000;\nint s = x; // Same type; review whether changing the destination is appropriate',
   },
   {
     rule_number: '12.1',
@@ -206,8 +215,8 @@ export const ALL_10_MISRA_RULES: RuleInfo[] = [
     severity: 'Required',
     category: 'Control Flow',
     description: 'The controlling expression of an if statement and iteration statement shall be essentially Boolean.',
-    detection_logic: 'Checks controlling expressions of if statements to ensure they are essentially Boolean.',
-    auto_fix_policy: 'Auto-Patchable: Transforms integer controlling expressions if (expr) to if ((expr) != 0).',
+    detection_logic: 'Checks if, while, do-while and for conditions using recognized Boolean forms.',
+    auto_fix_policy: 'Adds != 0 to supported scalar conditions; complex expressions need review.',
     example_violation: 'if (status) { do_something(); } // Violation: integer controlling expression',
     compliant_example: 'if (status != 0) { do_something(); } // Compliant: explicit comparison',
   },
@@ -218,7 +227,7 @@ export const ALL_10_MISRA_RULES: RuleInfo[] = [
     category: 'Control Flow',
     description: 'An unconditional break statement shall terminate every non-empty switch clause.',
     detection_logic: 'Checks non-empty switch clause terminations for an unconditional break; statement.',
-    auto_fix_policy: 'Auto-Patchable: Appends break; at the end of the non-empty switch clause.',
+    auto_fix_policy: 'For supported call-only clauses, preserves straight-line fall-through calls and adds break; complex control flow needs review.',
     example_violation: 'switch(mode) {\n  case 1: x = 5; // Violation: missing break\n  case 2: y = 10; break;\n}',
     compliant_example: 'switch(mode) {\n  case 1: x = 5; break;\n  case 2: y = 10; break;\n}',
   },
@@ -229,7 +238,7 @@ export const ALL_10_MISRA_RULES: RuleInfo[] = [
     category: 'Control Flow',
     description: 'Every switch statement shall have a default clause.',
     detection_logic: 'Verifies that every switch statement contains a default clause.',
-    auto_fix_policy: 'Auto-Patchable: Appends default:\\n    break; to the switch statement body.',
+    auto_fix_policy: 'Inserts an empty default path at a recognized switch opening; appropriate error handling still needs review.',
     example_violation: 'switch(val) {\n  case 1: break; // Violation: missing default clause\n}',
     compliant_example: 'switch(val) {\n  case 1: break;\n  default:\n    break;\n}',
   },
@@ -250,14 +259,24 @@ export interface AnalysisMetrics {
   skipped: number;
   /** Violations with decision === 'Manual' */
   manual: number;
-  /** total_detected - (accepted + rejected + skipped + manual) */
+  /** Findings still present in the working source, including rejected/skipped items. */
   remaining: number;
-  /** Authoritative compliance score derived from baseline */
+  /** Share of implemented rules without findings in the latest complete backend analysis. */
   compliance_score: number;
 }
 
 // ─── Per-file session state ─────────────────────────────────────────────────
 export interface FileAnalysisItem {
+  error?: string;
+  analysis_complete?: boolean;
+  parse_valid?: boolean;
+  source_digest?: string;
+  limitations?: string[];
+  rule_failures?: Record<string, string>;
+  receipts?: Record<string, unknown>[];
+  failed_attempts?: number;
+  explanations?: Record<string, unknown>[];
+
   file_name: string;
   /** Original uploaded source — NEVER modified */
   original_code: string;
@@ -269,7 +288,7 @@ export interface FileAnalysisItem {
   corrected_code: string;
   /** Immutable baseline violations snapshot from first analysis — NEVER replaced */
   all_violations: RuleViolation[];
-  /** Active remaining violations (subset of all_violations) */
+  /** Findings returned by the latest working-source analysis. */
   violations: RuleViolation[];
   decisions: Record<string, DecisionType>;
   manual_codes: Record<string, string>;

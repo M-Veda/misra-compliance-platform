@@ -11,7 +11,8 @@ import { ALL_10_MISRA_RULES } from '../types';
 import type { RuleInfo } from '../types';
 
 const Dashboard = () => {
-  const [rules, setRules] = useState<RuleInfo[]>(ALL_10_MISRA_RULES);
+  const [rules, setRules] = useState<RuleInfo[]>([]);
+  const [agentStatus, setAgentStatus] = useState("Checking local services…");
   const [loading, setLoading] = useState(false);
   const [selectedRuleModal, setSelectedRuleModal] = useState<RuleInfo | null>(null);
 
@@ -51,6 +52,9 @@ const Dashboard = () => {
       }
     };
     fetchRules();
+    fetch('http://localhost:8000/api/agent-status').then(r=>r.json()).then(s=>
+      setAgentStatus(s.mcp_connected ? 'MCP connected · '+(s.model_available ? 'TinyLlama available':'AI unavailable') : 'MCP unavailable')
+    ).catch(()=>setAgentStatus('Backend unavailable'));
   }, []);
 
   // ── Metrics: always from single source of truth ──────────────────────────
@@ -77,6 +81,8 @@ const Dashboard = () => {
     }
   }
 
+  const complete = isFolderMode ? fileList.every(f=>f.analysis_complete) : analysisResult?.analysis_complete;
+  const scoreLabel = complete ? overallScore + '%' : 'Incomplete';
   const containerVariants: Variants = {
     hidden: { opacity: 0 },
     show: {
@@ -101,7 +107,7 @@ const Dashboard = () => {
         <div className="flex gap-3">
           <div className="px-4 py-2 glass-panel flex items-center gap-2 text-sm font-medium text-emerald-400">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            MISRA Analysis Engine Ready
+            {agentStatus}
           </div>
         </div>
       </div>
@@ -140,7 +146,7 @@ const Dashboard = () => {
         className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4"
       >
         {[
-          { label: 'Overall Compliance', value: hasAnalysisData ? `${overallScore}%` : 'N/A', icon: ShieldCheck, color: 'text-emerald-400', bg: 'bg-emerald-400/10' },
+          { label: 'Rules without findings', value: hasAnalysisData ? scoreLabel : 'N/A', icon: ShieldCheck, color: 'text-emerald-400', bg: 'bg-emerald-400/10' },
           { label: 'Folders Analyzed', value: hasAnalysisData ? totalFoldersAnalyzed.toString() : '0', icon: Folder, color: 'text-sky-400', bg: 'bg-sky-400/10' },
           { label: 'C Files Analyzed', value: hasAnalysisData ? totalCFilesAnalyzed.toString() : '0', icon: CheckCircle, color: 'text-indigo-400', bg: 'bg-indigo-400/10' },
           { label: 'Total Violations', value: hasAnalysisData ? totalViolationsAcrossAll.toString() : '—', icon: AlertTriangle, color: 'text-amber-400', bg: 'bg-amber-400/10' },
@@ -158,6 +164,28 @@ const Dashboard = () => {
         ))}
       </motion.div>
 
+      {/* Decision Counter Totals */}
+      {hasAnalysisData && (
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="glass-panel p-4 flex flex-wrap justify-between items-center bg-slate-800/40 border border-slate-700/50 rounded-2xl"
+        >
+          <div className="flex items-center gap-2 font-bold text-white text-sm">
+            <ShieldCheck className="w-5 h-5 text-emerald-400" />
+            <span>Decision Counter Breakdown:</span>
+          </div>
+          <div className="flex items-center gap-3 text-xs font-mono">
+            <span className="text-emerald-400 font-semibold px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/20">Accepted: {getAnalysisMetrics().accepted}</span>
+            <span className="text-red-400 font-semibold px-3 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20">Rejected: {getAnalysisMetrics().rejected}</span>
+            <span className="text-slate-300 font-semibold px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50">Skipped: {getAnalysisMetrics().skipped}</span>
+            <span className="text-amber-400 font-semibold px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20">Manual: {getAnalysisMetrics().manual}</span>
+            <span className="text-sky-400 font-semibold px-3 py-1.5 rounded-lg bg-sky-500/10 border border-sky-500/20">Remaining: {getAnalysisMetrics().remaining}</span>
+            <span className="text-violet-300 font-bold px-3 py-1.5 rounded-lg bg-violet-500/20 border border-violet-500/30">Total Detected: {getAnalysisMetrics().total_detected}</span>
+          </div>
+        </motion.div>
+      )}
+
       {/* Multi-file folder breakdown section if folder mode is active */}
       {isFolderMode && hasAnalysisData && (
         <motion.div
@@ -171,7 +199,7 @@ const Dashboard = () => {
               Violations Grouped by File ({fileList.length} Files in {folderName})
             </h3>
             <span className="text-xs font-semibold px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300">
-              Overall Score: {overallScore}%
+              Rules without findings: {scoreLabel}
             </span>
           </div>
 
@@ -188,7 +216,7 @@ const Dashboard = () => {
                   f.compliance_score === 100 ? 'bg-emerald-500/20 text-emerald-400' :
                   f.compliance_score >= 80 ? 'bg-amber-500/20 text-amber-400' : 'bg-red-500/20 text-red-400'
                 }`}>
-                  {f.compliance_score}%
+                  {f.analysis_complete ? f.compliance_score+"%" : "Incomplete"}
                 </div>
               </div>
             ))}
@@ -324,7 +352,7 @@ const Dashboard = () => {
                       scan.score === 100 ? 'bg-emerald-500/20 text-emerald-400' :
                       scan.score >= 80 ? 'bg-amber-500/20 text-amber-400' : 'bg-red-500/20 text-red-400'
                     }`}>
-                      {scan.score}%
+                      {scan.status==="Incomplete" ? "Incomplete" : scan.score+"%"}
                     </div>
                   </div>
                 ))

@@ -38,7 +38,7 @@ class TestMISRARules(unittest.TestCase):
         """
         ast = self.parse_helper(code)
         violations = Rule_2_2().analyze(ast, code, "test.c")
-        self.assertEqual(len(violations), 2)
+        self.assertEqual([v.line for v in violations], [3])
 
     def test_rule_2_2_negative(self):
         code = """

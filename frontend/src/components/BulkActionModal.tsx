@@ -254,7 +254,7 @@ const BulkActionModal = ({
 
                     {/* Compliance Score Indicator */}
                     <div className="p-3 rounded-xl bg-violet-500/10 border border-violet-500/20 flex items-center justify-between text-xs font-mono">
-                      <span className="text-slate-300">Updated Compliance Score:</span>
+                      <span className="text-slate-300">Rules without findings:</span>
                       <span className="text-base font-bold text-violet-400">{summary.complianceScore.toFixed(1)}%</span>
                     </div>
 
@@ -266,7 +266,7 @@ const BulkActionModal = ({
                           <span>Why are {summary.manualReviewRequired} violation{summary.manualReviewRequired !== 1 ? 's' : ''} still remaining?</span>
                         </div>
                         <p className="leading-relaxed text-amber-200/90">
-                          These violations require developer intent. MISRA Rule 10.3 cannot be safely auto-fixed without developer input because inserting an explicit cast may alter program runtime behaviour. Manual review is required.
+                          {summary.reason || 'Review the individual findings for patch limitations.'}
                         </p>
                       </div>
                     )}
@@ -278,7 +278,7 @@ const BulkActionModal = ({
                       <p className={`text-3xl font-bold ${DECISION_COLOR[decision]}`}>{summary.count}</p>
                     </div>
                     <div className="p-3.5 rounded-xl bg-violet-500/10 border border-violet-500/20 text-center">
-                      <p className="text-xs text-slate-400 mb-1">Compliance Score</p>
+                      <p className="text-xs text-slate-400 mb-1">Rules without findings</p>
                       <p className="text-xl font-bold text-violet-400">{summary.complianceScore.toFixed(1)}%</p>
                     </div>
                     <div className="p-3.5 rounded-xl bg-sky-500/10 border border-sky-500/20 text-center">
