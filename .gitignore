@@ -1,7 +1,7 @@
-# Private Learning Handbook & Submission Zip
-PROJECT_INTERNAL_EXPLANATION.md
-PROJECT_COMPLETE_IMPLEMENTATION_DOCUMENTATION.md
-MISRA_Project_Submission.zip
+# Local-only notes and generated submission archives
+*_INTERNAL.md
+*_PRIVATE.md
+*_IMPLEMENTATION_DOCUMENTATION.md
 docs/archive/
 
 # Python & Caches
