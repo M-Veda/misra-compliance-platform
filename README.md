@@ -163,7 +163,7 @@ The test suite covers rule detection, patch validation, API behavior, metrics, c
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md), [rule coverage](docs/RULE_COVERAGE.md), [API](docs/API.md)
+- [Architecture](docs/ARCHITECTURE.md), [rule coverage](docs/RULE_COVERAGE.md), [API](docs/API.md), [testing](docs/TESTING.md)
 
 ## License
 
