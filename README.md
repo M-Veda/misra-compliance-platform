@@ -1,170 +1,360 @@
+<div align="center">
+
 # MISRA C:2012 Review Platform
 
-A local C source review application with deterministic checks for **10 selected MISRA C:2012 rules**, proposed edits, human review and optional TinyLlama assistance. It is a development aid, not a complete MISRA compliance checker or a certified safety tool.
+**A local, human-in-the-loop workspace for reviewing C source against selected MISRA C:2012 rules.**
 
-## Purpose and implemented features
+Inspect findings, understand diagnostics, review proposed edits, validate changes, and examine a session-level summary — with optional local AI assistance.
 
-Reviewing C findings is difficult when diagnostics, source changes and review decisions are disconnected. This project connects analysis, finding review, proposed changes, re-analysis and a session summary.
+[![License: MIT](https://img.shields.io/github/license/M-Veda/misra-compliance-platform?style=flat-square)](LICENSE)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)
+![FastAPI](https://img.shields.io/badge/API-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
+![MCP](https://img.shields.io/badge/Tools-MCP-6E56CF?style=flat-square)
 
-- Single `.c` upload and browser folder selection, retaining relative paths. Folder analysis processes files independently.
-- `pycparser` AST diagnostics with locations and evidence.
-- Monaco original/proposed diff; individual/bulk acceptance, rejection, skipping and manual edits.
-- Source-digest/range checks, overlap detection, post-edit analysis and optional host Clang/GCC syntax checking. Unsupported edits require manual review.
-- Brief finding explanations and code conversation through local Ollama/TinyLlama. Counts and several other responses come directly from application facts.
-- In-page **Compliance Reports**: initial/current counts, category/rule breakdowns and review decisions. **No PDF report generation.**
-- Working-source `.c` and ZIP downloads. Uploaded originals are not overwritten.
-- A Windows launcher for the backend, frontend and Ollama service.
+</div>
 
-## Technology and workflow
+> **Scope notice:** This is a development and review aid, not a complete MISRA C:2012 checker, certified safety tool, or substitute for qualified engineering review. It currently implements ten **partial** rule visitors. See [Rule coverage and boundaries](docs/RULE_COVERAGE.md).
 
-| Layer | Implementation |
-| --- | --- |
-| Interface | React 19, TypeScript 6, Vite 8, Tailwind CSS 4, Monaco, Recharts, Framer Motion, Lucide |
-| API | Python, FastAPI, Pydantic, Uvicorn |
-| Tool boundary | Official MCP Python SDK `2.0.0`, local stdio subprocess, 11 tools |
-| Analysis | Restricted preprocessing and ten `pycparser` AST visitors |
-| Remediation | Deterministic edits, re-analysis, optional host C99 syntax checking |
-| AI | Ollama HTTP API and `tinyllama:latest`; no cloud API key |
-| Storage | Browser memory and downloaded sources; no database |
+---
 
-```text
-React UI :5173 (working source and review decisions)
-  -> FastAPI :8000
-    -> MCP subprocess over stdio
-      -> parser -> rule visitors -> patch validation
-      -> Ollama :11434 / tinyllama:latest
-```
+## At a glance
 
-The backend starts MCP automatically and negotiates the protocol during startup. Browser reload loses the session; download changes before closing. See [architecture](docs/ARCHITECTURE.md) and [API](docs/API.md).
+| | |
+|---|---|
+| **Purpose** | Local static-analysis workflow with human-reviewed remediation |
+| **Rule coverage** | 10 partial visitors — 7 Required, 3 Advisory, 0 Mandatory |
+| **Frontend** | React 19 · TypeScript 6 · Vite 8 |
+| **Backend** | Python · FastAPI · Pydantic · Uvicorn |
+| **Analysis** | Restricted C preprocessing · `pycparser` AST visitors |
+| **Tool integration** | MCP Python SDK over a local stdio subprocess; 11 tools |
+| **AI assistance** | Optional local Ollama provider using `tinyllama:latest` |
+| **Persistence** | In-memory review state; download source files or ZIPs to keep work |
 
-## MISRA coverage
+## Contents
 
-**10 implemented visitors: 7 Required and 3 Advisory; no Mandatory rules.** This is not all 143 rules. Every visitor covers only a subset of its rule, and automatic remediation is also partial.
+- [What the platform does](#what-the-platform-does)
+- [Review workflow](#review-workflow)
+- [Implemented MISRA checks](#implemented-misra-checks)
+- [Architecture](#architecture)
+- [Technology stack](#technology-stack)
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Run the application](#run-the-application)
+- [Using the platform](#using-the-platform)
+- [HTTP API and MCP tools](#http-api-and-mcp-tools)
+- [Testing](#testing)
+- [Limitations and safety boundaries](#limitations-and-safety-boundaries)
+- [Documentation](#documentation)
+- [License](#license)
+
+---
+
+## What the platform does
+
+The platform brings source analysis, diagnostic review, proposed code changes, re-analysis, and review summaries into one local application.
+
+### Core capabilities
+
+- **Single-file and folder analysis** — upload a `.c` file or select a folder containing C source files. Folder mode analyses files independently and retains their relative paths.
+- **AST-based diagnostics** — run the registered rule visitors through a restricted preprocessing and parsing pipeline, with source locations and diagnostic evidence.
+- **Finding review** — inspect findings, filter/select them, and navigate between findings.
+- **Side-by-side patch review** — compare the original source with the proposed change in the Monaco editor.
+- **Human-controlled decisions** — accept supported proposals, reject or skip findings, or edit the source through Manual Fix.
+- **Validated patch application** — check source digests and ranges, detect overlapping edits, re-analyse the candidate, and optionally run a host Clang/GCC C99 syntax check when available.
+- **Local AI assistance** — request a finding explanation, ask questions about the current code, or request advisory feedback on a proposed patch using Ollama/TinyLlama.
+- **Compliance Reports** — inspect initial/current findings, review decisions, and rule/category breakdowns, with a file/folder scope selector.
+- **Source export** — download the current working `.c` file or package folder-mode working files into a ZIP archive.
+
+The application does **not** generate PDF reports. Uploaded originals are not overwritten; accepted/manual changes are held as working source until downloaded.
+
+## Review workflow
+
+1. **Load source** — upload a single C file or select a folder.
+2. **Analyse** — inspect parser status, analysis completeness, findings, and source evidence.
+3. **Review** — examine each diagnostic and its proposed diff. Use the automated proposal only when it is available and suitable.
+4. **Decide** — accept, reject, skip, or provide a manual edit. AI explanations are advisory, not approval.
+5. **Re-analyse** — the working source is checked again after changes; unsupported or conflicting edits remain for manual review.
+6. **Inspect and export** — review the summary and download the updated source or ZIP.
+
+**Important score semantics:** The analyzer's `compliance_score` is based only on the ten implemented rule IDs and is meaningful only for a complete run. It is not a MISRA compliance percentage. Summary resolution progress compares initial and current finding counts. Accepted/rejected/skipped/manual decisions and remaining findings are not mutually exclusive totals.
+
+## Implemented MISRA checks
+
+The current registry contains **10 rule visitors**:
 
 | Rule | Classification | Implemented focus |
-| --- | --- | --- |
+|---|---|---|
 | 2.2 | Required | Selected discarded, side-effect-free expressions |
 | 2.7 | Advisory | Unused named function parameters |
 | 7.1 | Required | Octal integer constants |
 | 8.4 | Required | Preceding declarations for external function definitions |
-| 8.7 | Advisory | Candidate file-local global objects; external use needs review |
+| 8.7 | Advisory | Candidate file-local global objects; external use requires review |
 | 10.3 | Required | Selected essential-type category/width mismatches |
 | 12.1 | Advisory | Selected mixed-precedence expressions |
 | 14.4 | Required | Selected non-Boolean controlling expressions |
 | 16.3 | Required | Nonempty switch clauses without a final unconditional break |
 | 16.4 | Required | Switch statements without their own default clause |
 
-[Rule coverage](docs/RULE_COVERAGE.md) documents implementation and fix boundaries. A clean result establishes neither full coverage of these rules nor compliance with the wider standard. Fixtures for other rule numbers do not imply support.
+These visitors are **partial implementations**. Detection and automated proposals cover selected patterns only; unsupported cases may be missed or require manual review. Fixtures for other rule numbers do not mean those rules are implemented.
 
-## Prerequisites and installation
+For the detailed detection boundaries, proposal limits, parser restrictions, and unsupported cases, see [docs/RULE_COVERAGE.md](docs/RULE_COVERAGE.md).
 
-- Python **3.10+**, required by the pinned MCP SDK; audited with Python 3.14.
-- Node.js **20.19+ on the 20.x line, or 22.12+**, compatible with Vite 8; audited with Node 24.16.0 and npm 11.13.0.
-- Git and npm.
-- [Ollama](https://ollama.com/) with `tinyllama:latest` for AI features and the combined launcher.
-- Optional Clang/GCC on `PATH` for host C99 syntax validation; these are not the MISRA detection engine.
-- Windows PowerShell 5+ for the launcher. The launcher is Windows-specific; manual startup commands are provided for other platforms.
+## Architecture
 
-For a new checkout (skip cloning when already in the project):
+```text
+Browser
+  React + TypeScript + Vite
+  ├── Analysis Engine
+  ├── Violations Review + Monaco diff
+  ├── Generated Code
+  └── Compliance Reports
+          │ HTTP (local)
+          ▼
+FastAPI backend
+  ├── Upload / API validation
+  ├── MCP client (official Python SDK, stdio subprocess)
+  │       ▼
+  │    MCP server (11 tools)
+  │       ├── Restricted preprocessing + pycparser
+  │       ├── 10 registered rule visitors
+  │       ├── Patch validation + re-analysis
+  │       └── Ollama provider (optional AI assistance)
+  └── ZIP packaging
+```
+
+### Main repository areas
+
+| Path | Responsibility |
+|---|---|
+| `frontend/` | React application, review interface, editor, reports, and client-side state |
+| `backend/api/` | FastAPI lifecycle, HTTP routes, uploads, and ZIP packaging |
+| `backend/rules/` | Registered MISRA rule visitors |
+| `backend/services/` | Parsing, analysis, AI orchestration, and patch handling |
+| `backend/mcp/` | MCP stdio client and subprocess lifecycle |
+| `mcp_server/` | MCP tool definitions, conversation handling, prompts, and Ollama provider |
+| `backend/tests/` | Python tests and C test fixtures |
+| `scripts/` | Validation, demo, browser, chat, and edge-case scripts |
+| `perf_test/` | Small, medium, and large C sample inputs |
+| `docs/` | API, architecture, rule-coverage, and testing documentation |
+
+## Technology stack
+
+| Layer | Technologies |
+|---|---|
+| Frontend | React 19, TypeScript 6, Vite 8, Tailwind CSS 4 |
+| Editor and visual UI | Monaco Editor, Recharts, Framer Motion, Lucide |
+| Backend | Python, FastAPI, Pydantic, Uvicorn |
+| C parsing | `pycparser` with restricted preprocessing |
+| Tool protocol | Official MCP Python SDK `2.0.0`, local stdio subprocess |
+| Local AI | Ollama HTTP API, `tinyllama:latest` |
+| Optional syntax check | Host Clang or GCC C99 syntax check |
+| Tests | pytest, HTTPX, Playwright, Oxlint, TypeScript/Vite build |
+
+## Requirements
+
+- **Python 3.10 or newer**
+- **Node.js 20.19+ on the 20.x line, or 22.12+**
+- npm and Git
+- **Ollama** with `tinyllama:latest` for AI assistance and the combined Windows launcher
+- Optional: Clang or GCC available on `PATH` for host C99 syntax checking
+- Windows PowerShell 5+ for the supplied launcher scripts
+
+The frontend and backend can be started separately on other platforms using the commands below. The supplied launcher is Windows-specific.
+
+## Installation
+
+Run from the repository root.
+
+### 1. Clone the repository
 
 ```powershell
 git clone https://github.com/M-Veda/misra-compliance-platform.git
 cd misra-compliance-platform
+```
+
+### 2. Create a Python environment and install dependencies
+
+**Windows PowerShell**
+
+```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-npm.cmd --prefix frontend ci
+& .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+**macOS / Linux**
+
+```bash
+python3 -m venv .venv
+./.venv/bin/python -m pip install -r requirements.txt
+```
+
+### 3. Install frontend dependencies
+
+```bash
+npm --prefix frontend ci
+```
+
+On Windows PowerShell, use `npm.cmd --prefix frontend ci` if the npm PowerShell shim is restricted.
+
+### 4. Install the local model (AI features)
+
+Install [Ollama](https://ollama.com/) and pull the configured model:
+
+```bash
 ollama pull tinyllama:latest
 ```
 
-Run subsequent commands from the repository root. On macOS/Linux use `.venv/bin/python` and `npm` in place of Windows paths. There are no database migrations.
+Static analysis does not depend on model inference. AI-dependent operations need Ollama and the model to be available.
 
-### Configuration
+## Run the application
 
-The application **does not load `.env` files** and needs no user-configured environment variables or API keys.
+### Windows — combined launcher
 
-| Setting | Current value / location |
-| --- | --- |
-| Frontend API | `http://127.0.0.1:8000/api`, frontend source |
-| UI | `http://127.0.0.1:5173`, launcher/Vite command |
-| Ollama | `http://localhost:11434/api/chat`, `mcp_server/ai_provider.py` |
-| Model | `tinyllama:latest`, AI provider |
-| CORS | localhost and 127.0.0.1, ports 5173 and 4173, `backend/api/main.py` |
-| Receipt signing | Internal `MISRA_RECEIPT_KEY`, generated by the backend and passed to MCP; do not save it to a file |
-
-Changing ports requires matching changes to source/launcher/CORS; an environment file alone has no effect. The launcher stores logs and process ownership records in ignored `.cache/launcher/`.
-
-## Run
-
-After installation, on Windows:
+From the repository root:
 
 ```powershell
 .\start.cmd
-# Or start without opening a browser:
+```
+
+Useful options:
+
+```powershell
+# Start services without opening the browser
 .\start.cmd -NoBrowser
-# Stop only processes owned by this launcher:
+
+# Stop only processes owned by this launcher
 .\start.cmd -Stop
 ```
 
-The launcher prefers `.venv\Scripts\python.exe`, otherwise Python on `PATH`. It starts missing services, reuses compatible running services and checks readiness. It does not install dependencies or download models. Closing the terminal does not stop its background processes.
+The launcher checks service readiness and reuses compatible services already running. It does not install Python/Node dependencies or download the model. Closing its terminal does not automatically stop background processes. The stop option uses process-tree termination rather than application-level graceful shutdown.
 
-`-Stop` uses process-tree termination, not application-level graceful shutdown. Services started elsewhere remain running, including a pre-existing Ollama service. Inspect loaded models with `ollama ps`; unload TinyLlama with `ollama stop tinyllama:latest` when desired. Downloaded model files are retained.
+### Manual startup — all platforms
 
-To run separately, use three terminals:
+Start the services in separate terminals. The Ollama terminal is needed for AI functionality; skip it if an Ollama service is already running.
 
-```powershell
-# Terminal 1: only if Ollama is not already serving
+**Terminal 1 — Ollama**
+
+```bash
 ollama serve
 ```
 
-```powershell
-# Terminal 2, repository root
-.\.venv\Scripts\python.exe -m uvicorn backend.api.main:app --host 127.0.0.1 --port 8000
-```
+**Terminal 2 — FastAPI backend**
+
+Windows PowerShell:
 
 ```powershell
-# Terminal 3, repository root
-npm.cmd --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort
+& .\.venv\Scripts\python.exe -m uvicorn backend.api.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open [the local UI](http://127.0.0.1:5173) or [API documentation](http://127.0.0.1:8000/docs). No separate MCP command is needed. With manual startup, deterministic analysis can operate without the model; AI-dependent operations report unavailability.
+macOS / Linux:
 
-## Usage
+```bash
+./.venv/bin/python -m uvicorn backend.api.main:app --host 127.0.0.1 --port 8000
+```
 
-1. In **Analysis Engine**, upload a `.c` file or select a folder. Examples are in `perf_test/`. Check parse/incomplete-analysis errors before interpreting results.
-2. In **Violations Review**, inspect the finding and diff. Accept a supported proposal, reject/skip it, or use Manual Fix. Ask AI explains the selected finding; Ask about code opens conversation.
-3. Re-analyze the working source. Rejected/skipped findings remain unresolved and visible.
-4. Inspect **Generated Code** and download changes. Folder files keep separate working copies; ZIP export retains their relative paths.
-5. Inspect **Compliance Reports** and its file/folder scope selector for counts and breakdowns.
+**Terminal 3 — frontend**
 
-“Remaining” counts current findings, including rejected/skipped items. Decision counts and remaining findings are not disjoint totals. The analyzer's `compliance_score` measures the proportion of the ten implemented rule IDs without findings; summary resolution progress compares initial/current finding counts. Neither measures full-standard compliance.
+```bash
+npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 --strictPort
+```
+
+Open:
+
+- **Application:** http://127.0.0.1:5173
+- **FastAPI Swagger UI:** http://127.0.0.1:8000/docs
+- **OpenAPI schema:** http://127.0.0.1:8000/openapi.json
+
+The backend starts the MCP server automatically; no separate MCP command is required. Without Ollama, deterministic analysis can still operate, while AI-dependent features report provider unavailability.
+
+## Using the platform
+
+### Analysis Engine
+Upload a `.c` file or select a folder. Folder mode uploads C files individually and analyses each translation unit separately. Sample inputs are available in `perf_test/`.
+
+### Violations Review
+Inspect findings and source evidence, navigate between findings, and compare the original source with the proposed patch. Depending on the finding, use **Accept**, **Reject**, **Skip**, or **Manual Fix**. A proposal may be unavailable when the pattern is unsupported or unsafe to automate.
+
+### AI assistance
+Use the finding explanation for a selected diagnostic or ask a question about the current code. AI patch review is advisory: it does not authorize or apply a change by itself. Model responses can be incorrect and must be checked against source and engineering requirements.
+
+### Generated Code
+Inspect the current working source. Download a single `.c` file or, in folder mode, a ZIP containing the working files. The downloaded files are the user's persistence mechanism; the app does not keep a saved server-side project.
+
+### Compliance Reports
+Review baseline/current counts, resolution progress, decisions, and rule/category breakdowns. In folder mode, select an individual file or view the folder scope.
+
+## HTTP API and MCP tools
+
+The FastAPI application exposes **11 application routes**:
+
+| Method | Route | Purpose |
+|---|---|---|
+| `GET` | `/api/rules` | Registered rule metadata |
+| `GET` | `/api/agent-status` | MCP, parser, Ollama, model, and tool status |
+| `POST` | `/api/upload` | Upload and analyse a C source file |
+| `POST` | `/api/explain` | Explain a finding using diagnostic evidence |
+| `POST` | `/api/chat` | Ask a question about the source |
+| `POST` | `/api/review-patch` | Advisory review of a proposed patch |
+| `POST` | `/api/preview-patch` | Preview a patch proposal |
+| `POST` | `/api/apply-patch` | Apply or validate one review decision |
+| `POST` | `/api/apply-patches` | Apply a supported set of non-overlapping edits |
+| `POST` | `/api/verify` | Compare baseline and resulting source analysis |
+| `POST` | `/api/download-zip` | Package working source files into a ZIP |
+
+FastAPI also provides its documentation and OpenAPI routes. The MCP server registers **11 tools** for rule discovery, parsing, analysis, verification, explanation, chat, patch review, preview, application, bulk application, and status. The complete request/response contracts are in [docs/API.md](docs/API.md).
 
 ## Testing
 
+Install development/test dependencies:
+
+**Windows PowerShell**
+
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m pip check
-.\.venv\Scripts\python.exe -m pytest -q
+& .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+```
+
+**macOS / Linux**
+
+```bash
+./.venv/bin/python -m pip install -r requirements-dev.txt
+```
+
+Run the automated checks:
+
+```powershell
+& .\.venv\Scripts\python.exe -m pip check
+& .\.venv\Scripts\python.exe -m pytest -q
 npm.cmd --prefix frontend run lint
 npm.cmd --prefix frontend run build
 npm.cmd --prefix frontend audit
 ```
 
-The test suite covers rule detection, patch validation, API behavior, metrics, chat routing, stress cases and MCP workflows. The browser walkthrough and frontend checks are separate from pytest. Run the commands above in the supported environment before relying on a particular test result. Test count is not MISRA rule count.
+On macOS/Linux, replace the Python executable path with `./.venv/bin/python` and use `npm` rather than `npm.cmd`.
 
-## Limitations and future work
+Some scripts under `scripts/` are live integration checks and require the backend, Ollama/model, and/or a Playwright browser to be running. Follow [docs/TESTING.md](docs/TESTING.md) for their prerequisites and commands.
 
-- Partial rule coverage; no certification, formal proof, deviation-management process or complete interprocedural analysis.
-- Restricted preprocessing and modeled standard headers. Custom includes, conditional preprocessing, function-like macros and many production build configurations are unsupported. Folder mode is not a complete project build.
-- Automatic fixes apply only to recognized patterns. Re-analysis/syntax checks do not prove behavioral equivalence. Review linkage/control-flow changes and compile for the actual target.
-- TinyLlama can misunderstand questions and generate incorrect answers. Evidence checks cannot guarantee relevance or correctness for arbitrary questions.
-- No database, accounts, durable history, authentication, rate limiting or production deployment setup. Keep services on loopback.
-- Python dependencies mostly use lower bounds rather than a reproducible lock. Frontend dependencies use a lockfile. Browser smoke tests are not exhaustive UI coverage.
-- Future work: broader validated rules, real build context, better target-type modeling, evaluated AI quality, persistent sessions and bundle-size reduction. These are not implemented features.
+A passing test suite demonstrates only that the exercised cases passed in that environment. It does not establish complete MISRA coverage, certification, behavioral equivalence, target-toolchain compatibility, or production readiness.
+
+## Limitations and safety boundaries
+
+- **Partial standards coverage:** only ten selected rule visitors are implemented, and each covers selected patterns rather than the complete rule.
+- **Restricted C preprocessing:** custom includes, conditional preprocessing, function-like macros, many production build configurations, and complete system headers are not supported.
+- **Not whole-program analysis:** folder mode analyses translation units independently; external consumers and unuploaded dependencies may be unknown.
+- **Fixes need engineering review:** automatic edits are pattern-limited. Re-analysis and optional host syntax checks do not prove semantic or behavioral equivalence.
+- **AI is advisory:** TinyLlama may produce inaccurate or incomplete explanations. Verify all AI output independently.
+- **Session state is temporary:** no database, accounts, durable review history, saved-project API, or server-side session store is implemented.
+- **Local development configuration:** no authentication, authorization, rate limiting, TLS, or production hosting configuration is provided. The application is intended to run on loopback, not as an exposed public service.
+- **Toolchain differences:** optional host Clang/GCC syntax checks do not replace compilation with the actual target compiler and build configuration.
+- **No certification claim:** this project does not provide formal proof, deviation approval, safety qualification, or MISRA compliance certification.
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md), [rule coverage](docs/RULE_COVERAGE.md), [API](docs/API.md), [testing](docs/TESTING.md)
+- [Architecture and data lifecycle](docs/ARCHITECTURE.md)
+- [HTTP API and MCP tools](docs/API.md)
+- [Verified rule coverage and unsupported scope](docs/RULE_COVERAGE.md)
+- [Testing instructions](docs/TESTING.md)
 
 ## License
 
-The existing [MIT License](LICENSE) is preserved. It does not grant rights to the MISRA standard itself or establish certification.
+This project is distributed under the [MIT License](LICENSE). The license does not grant rights to the MISRA standard itself, nor does it imply certification or endorsement.
