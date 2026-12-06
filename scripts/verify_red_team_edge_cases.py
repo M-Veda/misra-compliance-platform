@@ -9,8 +9,6 @@ Adversarial edge-case testing against FastAPI backend:
 5. Malformed JSON payloads
 6. Duplicate file uploads
 """
-import os
-import sys
 import requests
 import unittest
 
