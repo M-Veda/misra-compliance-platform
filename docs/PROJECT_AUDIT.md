@@ -44,13 +44,15 @@ Earlier uncommitted implementation changes were already present when this audit 
 
 Repository: [M-Veda/misra-compliance-platform](https://github.com/M-Veda/misra-compliance-platform).
 
-Git remote inspection and GitHub repository/branch metadata showed:
+At the start of the 2026-12-06 audit, Git remote inspection showed a public repository with default branch `main`; the pre-publication `main` and local starting commit both pointed to `bcd3130c0b445fa360ff68249db60de8bd1fb64b` (zero ahead/behind). The repository had no tags at that time.
 
-- Public repository, default branch `main`; only `main` was advertised, with no tags at audit time.
-- Remote `main` and the local starting commit both pointed to `bcd3130c0b445fa360ff68249db60de8bd1fb64b` (zero ahead/behind).
-- Existing commit history and MIT `LICENSE` remain intact. No new repository is necessary.
-- A dedicated local branch, `codex/repository-readiness-20261206`, now holds the uncommitted working changes.
-- No commit, push, pull request, GitHub description/topic edit or remote branch deletion was performed.
+Publication was subsequently completed:
+
+- [Pull Request #1](https://github.com/M-Veda/misra-compliance-platform/pull/1) was merged into `main`.
+- Merge commit: `966012b5b3880460da52865b353a9a1eee9dd952`.
+- The public repository and its existing commit history were retained; no force-push or history rewrite was used.
+- The publication branch was `codex/repository-readiness-20261206`.
+- The merge preserved the existing MIT `LICENSE`.
 
 The remote has the same broad frontend/backend/MCP/scripts layout but older implementation and documentation. Its README describes PDF reporting, React 18, fewer MCP tools, centralized-only prompts, unsupported safety/enterprise claims and a counter equation that no longer matches current behavior. The current implementation uses React 19, eleven MCP tools, an in-page summary and overlapping decision/remaining counts.
 
@@ -60,6 +62,6 @@ Publication will add workflow/analysis/conversation modules, tests, launchers an
 
 Executed verification is recorded in [VERIFICATION.md](VERIFICATION.md). Dependency installation, build, Python tests and representative live workflows passed. Warnings remain for bundle size and Fast Refresh; Python dependencies are not fully locked. AI reliability, complete rule coverage, real build/target context, durable storage and production security remain unsupported or partial.
 
-Publication is prepared for review on the existing repository's branch. The secret scan is heuristic, not a guarantee. Review the staged diff and re-fetch the remote before committing/pushing, especially if it has changed since this audit. See [PUBLISHING.md](PUBLISHING.md). No claim is made that GitHub already contains this version.
+Publication is complete: the audited change set is present on `main` through merge commit `966012b5b3880460da52865b353a9a1eee9dd952`. The original secret scan was heuristic, not a guarantee. See [PUBLISHING.md](PUBLISHING.md) for the publication record and safe procedure for future changes.
 
-The final manifest contains **19 added, 50 modified and 7 removed files** relative to the audited remote commit. A staging dry run passed without modifying the index. Relative documentation links resolved, and the heuristic scan found no secret-pattern matches in 96 publication candidates or 340 history blobs. Generated artifacts, local environments and private documentation remain excluded.
+The published manifest contains **19 added, 50 modified and 7 removed files** relative to the audited pre-publication commit. The original staging dry run passed without modifying the index before publication. Relative documentation links resolved, and the heuristic scan found no secret-pattern matches in 96 publication candidates or 340 history blobs. Generated artifacts, local environments and private documentation were excluded from that publication.

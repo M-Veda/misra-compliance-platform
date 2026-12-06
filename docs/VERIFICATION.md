@@ -26,7 +26,8 @@ Final frontend manifests installed successfully with `npm ci` in an isolated dir
 | Production frontend build | Passed; main JavaScript chunk approximately 3.54 MB before gzip, with a large-chunk warning |
 | Frontend lint | Exit 0, one `react(only-export-components)` Fast Refresh warning in AppContext |
 | Final `npm audit` | Zero known dependency vulnerabilities reported at audit time |
-| Publication checks | `git diff --check` and staging dry run passed; index remains unchanged; expected private/generated paths are ignored |
+| Pre-publication checks | `git diff --check` and staging dry run passed before commit; the index was unchanged at that point; expected private/generated paths were ignored |
+| GitHub publication | Pull Request #1 merged successfully into `main`; merge commit `966012b5b3880460da52865b353a9a1eee9dd952` verified from the branch reference and PR metadata |
 | Documentation links | All relative links resolved across 12 project Markdown files, including the ignored local guide |
 | Secret/path pattern scan | No matches in 96 publication candidates or 340 unique Git-history blobs; no personal Windows user paths in publication candidates |
 | Final source/API checks | Authored Python files compile; live OpenAPI exposes 11 application routes, registry exposes 10 rules and MCP exposes 11 tools; model availability confirmed |
@@ -78,3 +79,10 @@ The live AI tests demonstrate the recorded examples only. No broad natural-langu
 A supplemental status probe timed out in the restricted execution context. It was repeated successfully with local network access before shutdown; it was not counted as a passing check on its first attempt. The final MCP protocol reported was `2025-11-25`, distinct from SDK package `2.0.0`.
 
 Audit-owned backend/frontend processes were stopped after verification. Pre-existing Ollama was left running. Normal startup remains `start.cmd`; audit environments and generated evidence stay ignored.
+
+
+## Publication follow-up
+
+The source change set described in this verification record was published on 2026-12-06 through [Pull Request #1](https://github.com/M-Veda/misra-compliance-platform/pull/1). The merge commit is `966012b5b3880460da52865b353a9a1eee9dd952` on `main`.
+
+A post-publication repository check found no GitHub Actions workflow runs and no configured public homepage. The repository therefore contains published source code, but this verification does not establish a live hosted deployment. The test and security results above remain scoped to the original audit environment and date; they are not a new test run of the later documentation-only correction commit. No CI pipeline, penetration test, Python dependency vulnerability scan, production hosting or full MISRA conformance certification is claimed.

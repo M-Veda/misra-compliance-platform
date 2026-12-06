@@ -1,10 +1,18 @@
 # Publication change manifest
 
-Snapshot: 2026-12-06, relative to `origin/main` at `bcd3130c0b445fa360ff68249db60de8bd1fb64b`.
+Change-set snapshot: 2026-12-06, relative to the pre-publication `origin/main` commit `bcd3130c0b445fa360ff68249db60de8bd1fb64b`.
 
-Includes earlier uncommitted implementation work and this audit. No commit or push has been made. Added files are currently untracked; modified/deleted entries are tracked changes.
+This manifest records the complete change set that was published through [Pull Request #1](https://github.com/M-Veda/misra-compliance-platform/pull/1). The counts below describe that historical comparison, not the current number of files changed on `main`.
 
 **19 added, 50 modified, 7 removed; 76 files total.**
+
+## Publication result
+
+- Status: **Merged and published**.
+- Pull request: [#1 — Update MISRA review workflow and synchronize verified documentation](https://github.com/M-Veda/misra-compliance-platform/pull/1).
+- Merge commit on `main`: `966012b5b3880460da52865b353a9a1eee9dd952`.
+- Default branch: `main`.
+- The existing repository and commit history were retained; no force-push or history rewrite was used.
 
 | Change | File |
 | --- | --- |

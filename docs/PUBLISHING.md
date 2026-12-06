@@ -2,11 +2,20 @@
 
 Target: [M-Veda/misra-compliance-platform](https://github.com/M-Veda/misra-compliance-platform). Existing default branch: `main`. Local preparation branch: `codex/repository-readiness-20261206`.
 
-At audit time local HEAD and `origin/main` were both `bcd3130c0b445fa360ff68249db60de8bd1fb64b`. All publication changes are uncommitted; nothing has been pushed. No history rewrite is needed. The existing MIT license is retained.
+## Completed publication
 
-## Review and commit
+The procedure documented below was completed on 2026-12-06:
 
-Run from the existing project root. This branch has already been created; do not initialize or clone over this checkout.
+- Pre-publication baseline: `bcd3130c0b445fa360ff68249db60de8bd1fb64b`.
+- Pull Request [#1](https://github.com/M-Veda/misra-compliance-platform/pull/1) was merged into `main`.
+- Published merge commit: `966012b5b3880460da52865b353a9a1eee9dd952`.
+- The existing repository history and MIT license were retained. No force-push or history rewrite was used.
+
+The commands below are retained as a historical record of the safe review workflow and as guidance for future changes; they are not outstanding publication steps.
+
+## Historical review and commit workflow
+
+The following commands describe the review workflow used for this publication. The named branch has already been merged; do not repeat these commands for the completed change set. For future work, create a fresh branch from the latest `origin/main` rather than reusing the merged branch.
 
 ```powershell
 git status --short
@@ -34,7 +43,7 @@ git merge origin/main
 
 The merge is normally already up to date at the audited baseline. If the remote has new commits, it preserves them. If conflicts arise, resolve and test them before continuing; use `git merge --abort` to return to the pre-merge state if you cannot resolve them. Do not force-push or reset away either history. Re-run relevant checks after any merge changes and refresh the audit record/manifest if the scope changes.
 
-## Publish the review branch
+## Historical branch publication steps
 
 ```powershell
 git push -u origin codex/repository-readiness-20261206
@@ -59,4 +68,9 @@ Relevant topics:
 
 `misra-c`, `c`, `static-analysis`, `code-review`, `python`, `fastapi`, `react`, `typescript`, `pycparser`, `monaco-editor`, `mcp`, `ollama`, `tinyllama`.
 
-These are recommendations only; the GitHub About description/topics have not been changed. Avoid certification, full-standard coverage, production deployment or guaranteed AI accuracy claims.
+These are recommendations, not a record of completed metadata edits. The GitHub About description and topics were not changed as part of PR #1. The current description should be reviewed against the wording above, and the `automotive` / `embedded-systems` topics should not imply validated production safety use. Avoid certification, full-standard coverage, production deployment or guaranteed AI accuracy claims.
+
+
+## Current repository state
+
+The repository's default branch is `main`. The completed publication is available at [the merge commit](https://github.com/M-Veda/misra-compliance-platform/commit/966012b5b3880460da52865b353a9a1eee9dd952). The earlier audit observed no GitHub Actions workflow runs and no live deployment configuration; publishing source code to GitHub did not deploy the application as a hosted service.
