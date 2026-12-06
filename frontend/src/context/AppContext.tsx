@@ -14,7 +14,7 @@ export type ManualCodeMap = Record<string, string>;
 export type { ScanHistory };
 
 interface AppContextType {
-  // ── Single-file compat ─────────────────────────────────────────────────────
+  // ── Single-file interface ─────────────────────────────────────────────────────
   originalCode: string;
   setOriginalCode: (code: string) => void;
 
@@ -41,7 +41,7 @@ interface AppContextType {
   workingCode: string;
   setWorkingCode: (code: string) => void;
 
-  /** Alias kept for legacy usage — delegates to workingCode */
+  /** Compatibility alias; delegates to workingCode */
   correctedCode: string;
   setCorrectedCode: (code: string) => void;
 
@@ -194,7 +194,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
-  // Legacy alias — always delegates to setWorkingCode
+  // Compatibility alias; delegates to setWorkingCode
   const setCorrectedCode = setWorkingCode;
 
   /**

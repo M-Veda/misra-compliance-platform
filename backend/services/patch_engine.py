@@ -725,7 +725,7 @@ def apply_bulk(
                 submitted.stable_id,
             )
         )
-        # Legacy in-process visitors predate digests. Rebind only an exact diagnostic.
+        # Callers without digests are supported only when an exact diagnostic can be rebound.
         if v is None and not submitted.source_digest:
             match = by_coordinate.get(
                 (submitted.rule_number, submitted.line, submitted.column)

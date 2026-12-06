@@ -1,8 +1,7 @@
-# Private Learning Handbook & Submission Zip
-PROJECT_INTERNAL_EXPLANATION.md
-PROJECT_COMPLETE_IMPLEMENTATION_DOCUMENTATION.md
-MISRA_Project_Submission.zip
-docs/archive/
+# Local-only notes and generated submission archives
+*_INTERNAL.md
+*_PRIVATE.md
+*_IMPLEMENTATION_DOCUMENTATION.md
 
 # Python & Caches
 __pycache__/
@@ -48,6 +47,5 @@ Thumbs.db
 # Local credentials and environment files (the app does not load .env files)
 .env
 .env.*
-!.env.example
 *.pem
 *.key
