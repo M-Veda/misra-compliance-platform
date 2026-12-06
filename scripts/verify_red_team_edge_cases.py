@@ -1,13 +1,17 @@
 """
 verify_red_team_edge_cases.py
-===========================
-Adversarial edge-case testing against FastAPI backend:
-1. Empty file upload
+=============================
+Live FastAPI integration checks:
+1. Empty source upload
 2. Invalid C syntax
 3. UTF-8 BOM handling
-4. Generated file with 5,000 function definitions
-5. Malformed JSON payloads
-6. Duplicate file uploads
+4. Analysis of 5,000 generated function definitions
+5. Empty bulk-patch request
+6. Oversized source upload
+7. ZIP path-traversal rejection
+
+Start the backend before running this script. It is intentionally named
+verify_*.py so pytest does not collect live-server checks by default.
 """
 import requests
 import unittest
