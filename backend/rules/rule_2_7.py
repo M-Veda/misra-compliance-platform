@@ -6,9 +6,23 @@ from pycparser.c_ast import NodeVisitor, FuncDef, ID
 class ParameterUsageVisitor(NodeVisitor):
     def __init__(self):
         self.used_names = set()
+        self.hidden = set()
+
+    def visit_Compound(self,node):
+        previous=self.hidden.copy()
+        self.generic_visit(node)
+        self.hidden=previous
+
+    def visit_Decl(self,node):
+        self.hidden.add(node.name)
+        self.generic_visit(node)
+
+    def visit_StructRef(self,node):
+        self.visit(node.name)
 
     def visit_ID(self, node):
-        self.used_names.add(node.name)
+        if node.name not in self.hidden:
+            self.used_names.add(node.name)
         self.generic_visit(node)
 
 class Rule_2_7(BaseRule):
@@ -45,7 +59,7 @@ class Rule_2_7(BaseRule):
                     param_names = []
                     param_nodes = []
                     for p in params:
-                        if p.name:
+                        if getattr(p, 'name', None):
                             param_names.append(p.name)
                             param_nodes.append(p)
                     
@@ -85,7 +99,7 @@ class Rule_2_7(BaseRule):
                                     code_snippet=snippet,
                                     reason=reason,
                                     suggested_fix=suggested_fix,
-                                    confidence=1.0
+
                                 ))
                 
                 # Continue searching inside this function for nested functions (though not standard C)

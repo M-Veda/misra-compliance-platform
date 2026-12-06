@@ -12,15 +12,11 @@ class SwitchDefaultVisitor(NodeVisitor):
         self.violations = []
 
     def visit_Switch(self, node):
-        has_default = False
-        body = node.stmt
-        items = body.block_items if (isinstance(body, Compound) and body.block_items) else [body]
-        
-        for item in items:
-            if isinstance(item, Default):
-                has_default = True
-                break
-        
+        def contains_default(statement):
+            if isinstance(statement, Switch):
+                return False
+            return isinstance(statement, Default) or any(contains_default(child) for _,child in statement.children())
+        has_default = contains_default(node.stmt)
         if not has_default:
             line = CParserService.adjust_line(node.coord.line) if node.coord else 1
             col = node.coord.column if node.coord else 1
@@ -38,9 +34,9 @@ class SwitchDefaultVisitor(NodeVisitor):
                 column=col,
                 message="Switch statement does not contain a default clause.",
                 code_snippet=snippet,
-                reason="MISRA Rule 16.4 requires every switch statement to have a final default clause to explicitly handle unhandled conditions and avoid undefined control flow.",
+                reason="MISRA Rule 16.4 requires every switch statement to have a default clause to explicitly handle unmatched values.",
                 suggested_fix=suggested_fix,
-                confidence=1.0
+
             ))
             
         self.generic_visit(node)

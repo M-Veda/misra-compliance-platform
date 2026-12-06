@@ -29,14 +29,27 @@ class Rule_8_4(BaseRule):
         source_lines = source_code.splitlines()
 
         # Track declarations (prototypes) seen before definitions
-        declared_functions = set()
+        from copy import deepcopy
+        from pycparser import c_ast as c, c_generator
+        def signature(decl):
+            tree = deepcopy(decl.type)
+            class Anonymous(NodeVisitor):
+                def visit_TypeDecl(self,node):
+                    node.declname = None
+                    self.generic_visit(node)
+                def visit_Decl(self,node):
+                    node.name = None
+                    self.generic_visit(node)
+            Anonymous().visit(tree)
+            return c_generator.CGenerator().visit(tree)
+        declared_functions = {}
         
         # We traverse the top-level items of the translation unit
         for ext in ast.ext:
             if isinstance(ext, Decl):
                 # Check if it's a function declaration (prototype) and not a definition
                 if isinstance(ext.type, FuncDecl):
-                    declared_functions.add(ext.name)
+                    declared_functions[ext.name] = signature(ext)
             
             elif isinstance(ext, FuncDef):
                 func_name = ext.decl.name
@@ -47,7 +60,7 @@ class Rule_8_4(BaseRule):
                     continue
                 
                 # If there's no prototype visible prior to this definition, it's a violation
-                if func_name not in declared_functions:
+                if declared_functions.get(func_name) != signature(ext.decl):
                     line = CParserService.adjust_line(ext.coord.line) if ext.coord else 1
                     col = ext.coord.column if ext.coord else 1
                     snippet = source_lines[line - 1].strip() if line - 1 < len(source_lines) else ""
@@ -83,14 +96,14 @@ class Rule_8_4(BaseRule):
                         file=file_name,
                         line=line,
                         column=col,
-                        message=f"Function '{func_name}' defined without a visible prototype.",
+                        message=(f"Function '{func_name}' has a conflicting visible declaration." if func_name in declared_functions else f"Function '{func_name}' defined without a visible prototype."),
                         code_snippet=snippet,
                         reason=reason,
                         suggested_fix=f"{func_header}\n{snippet}", # Suggest prepending prototype before the definition
-                        confidence=1.0
+
                     ))
                 
                 # Also add this function definition to declared functions in case there are subsequent definitions/usages
-                declared_functions.add(func_name)
+                declared_functions[func_name] = signature(ext.decl)
                 
         return violations

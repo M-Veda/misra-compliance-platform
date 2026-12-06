@@ -1,35 +1,8 @@
-"""
-test_metrics_consistency.py
-===========================
+"""Tests for working-source counts, review decisions and the backend score contract.
 
-Regression tests that verify metric consistency across all API endpoints and
-workflow operations.
-
-These tests enforce the following architectural guarantees:
-
-1. SINGLE SOURCE OF TRUTH
-   computeMetrics() in AppContext.tsx is the authoritative calculation.
-   Backend tests replicate the same formula to verify the API contract.
-
-2. COMPLIANCE SCORE SEMANTICS
-   Score = 100 - (unique MISRA rules still violated in WORKING CODE × 10)
-   - Accept  ✓ → code changes → score improves
-   - Manual  ✓ → code changes → score improves
-   - Reject  ✗ → code UNCHANGED → score must NOT change
-   - Skip    ✗ → code UNCHANGED → score must NOT change
-   - Re-analyze → backend provides authoritative score
-
-3. COUNTER INVARIANT
-   Accepted + Rejected + Skipped + Manual + Remaining == Total Detected
-   Accepted must never exceed Total Detected.
-   No value may be negative.
-
-4. API CONTRACT
-   /api/upload, /api/apply-patches, /api/generate-report, and
-   /api/generate-project-report must return consistent metrics.
-
-Run with:
-    pytest backend/tests/test_metrics_consistency.py -v
+Review decisions overlap remaining findings: rejected and skipped items stay in
+source until fixed. These Python cases model expected counts; the live browser
+walkthrough checks the actual React UI. No partition equation is assumed.
 """
 import os
 import sys
@@ -47,41 +20,42 @@ if repo_root not in sys.path:
 
 from backend.services.parser import CParserService
 from backend.rules import ALL_RULES
+from backend.services.analysis import analyze
 from backend.services import patch_engine
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 BASE_URL = "http://localhost:8000"
 
-# Backend scoring formula — mirrors frontend computeMetrics exactly
+# Expected score for complete analysis, based on the registered rule count
 def compute_compliance_score(violations: list) -> float:
     """
     Score = 100 - (unique_rule_numbers × 10).
-    Mirrors the authoritative formula in AppContext.tsx / backend /api/upload.
+    Checks the complete-analysis score returned by backend.services.analysis.
     """
     if not violations:
         return 100.0
-    unique_rules = set(v.get("rule_number", v.rule_number if hasattr(v, "rule_number") else "") for v in violations)
-    return max(0.0, 100.0 - len(unique_rules) * 10.0)
+    unique_rules = {v["rule_number"] if isinstance(v, dict) else v.rule_number for v in violations}
+    return max(0.0, 100.0 * (1 - len(unique_rules) / len(ALL_RULES)))
 
 
 def compute_metrics(all_violations: list, decisions: dict, current_violations: list, auth_score: float) -> dict:
     """
-    Replicate computeMetrics() from AppContext.tsx.
+    Model the documented review-count contract (not execution of the React component).
     
     Parameters
     ----------
     all_violations    : immutable baseline violations list
     decisions         : {stable_id: decision_string} dict
-    current_violations: remaining (undecided) violations
+    current_violations: findings still present, including rejected/skipped items
     auth_score        : compliance_score from analysisResult (NOT recomputed)
     """
-    total_detected = len(all_violations) if all_violations else len(current_violations)
+    total_detected = len(all_violations)
     rejected  = sum(1 for d in decisions.values() if d == "Reject")
     skipped   = sum(1 for d in decisions.values() if d == "Skip")
     manual    = sum(1 for d in decisions.values() if d == "Manual")
     remaining = len(current_violations)
-    accepted  = max(0, total_detected - (rejected + skipped + manual + remaining))
+    accepted  = sum(1 for d in decisions.values() if d == "Accept")
     return {
         "total_detected":   total_detected,
         "accepted":         accepted,
@@ -93,21 +67,11 @@ def compute_metrics(all_violations: list, decisions: dict, current_violations: l
     }
 
 
-def assert_invariant(m: dict, context: str = ""):
-    """
-    Assert the counter invariant:
-      accepted + rejected + skipped + manual + remaining == total_detected
-    """
-    total = m["total_detected"]
-    summed = m["accepted"] + m["rejected"] + m["skipped"] + m["manual"] + m["remaining"]
-    assert summed == total, (
-        f"INVARIANT VIOLATED {context}: "
-        f"accepted({m['accepted']}) + rejected({m['rejected']}) + skipped({m['skipped']}) + "
-        f"manual({m['manual']}) + remaining({m['remaining']}) = {summed} ≠ total({total})"
-    )
-    assert m["accepted"] <= total, f"accepted({m['accepted']}) > total({total}) {context}"
+def assert_counts(m: dict, context: str = ""):
+    """Valid fixture decisions and counts are nonnegative; decisions need not partition findings."""
     for key in ("accepted", "rejected", "skipped", "manual", "remaining", "total_detected"):
         assert m[key] >= 0, f"{key} is negative ({m[key]}) {context}"
+    assert sum(m[k] for k in ("accepted", "rejected", "skipped", "manual")) <= m["total_detected"]
 
 
 # ── Test Sources ──────────────────────────────────────────────────────────────
@@ -147,7 +111,7 @@ MINIMAL_SOURCE = textwrap.dedent("""\
 # ── Unit Tests (no server required) ──────────────────────────────────────────
 
 class TestComputeMetricsFunction(unittest.TestCase):
-    """Unit tests for the computeMetrics formula (no network)."""
+    """Expected review-count behavior; browser tests exercise the live UI."""
 
     def test_initial_state_no_decisions(self):
         """After upload, no decisions have been made."""
@@ -160,7 +124,7 @@ class TestComputeMetricsFunction(unittest.TestCase):
         self.assertEqual(m["manual"], 0)
         self.assertEqual(m["remaining"], 5)
         self.assertEqual(m["compliance_score"], 50.0)
-        assert_invariant(m, "initial state")
+        assert_counts(m, "initial state")
 
     def test_accept_one_violation(self):
         """Accepting one violation removes it from remaining."""
@@ -174,38 +138,37 @@ class TestComputeMetricsFunction(unittest.TestCase):
         self.assertEqual(m["accepted"], 1)
         self.assertEqual(m["remaining"], 2)
         self.assertAlmostEqual(m["compliance_score"], 80.0)
-        assert_invariant(m, "after accept")
+        assert_counts(m, "after accept")
 
     def test_reject_does_not_improve_score(self):
         """Rejecting a violation must NOT change compliance_score."""
         all_v = [{"rule_number": "2.2"}, {"rule_number": "2.7"}, {"rule_number": "14.4"}]
         original_score = 70.0
         decisions = {"key1": "Reject"}
-        # After reject, current_violations shrinks by 1 (removed from UI queue)
-        # but compliance_score MUST stay at 70.0 (code unchanged)
-        current_v = [{"rule_number": "2.7"}, {"rule_number": "14.4"}]
+        # Reject leaves the finding in source and in the review list.
+        current_v = all_v
         # Score stays at original_score — Reject does NOT update it
         m = compute_metrics(all_v, decisions, current_v, original_score)
         self.assertEqual(m["rejected"], 1)
-        self.assertEqual(m["remaining"], 2)
+        self.assertEqual(m["remaining"], 3)
         self.assertAlmostEqual(m["compliance_score"], 70.0,
                                msg="Reject must NOT improve compliance score")
-        assert_invariant(m, "after reject")
+        assert_counts(m, "after reject")
 
     def test_skip_does_not_improve_score(self):
         """Skipping a violation must NOT change compliance_score."""
         all_v = [{"rule_number": "2.2"}, {"rule_number": "14.4"}]
         original_score = 80.0
         decisions = {"key1": "Skip"}
-        current_v = [{"rule_number": "14.4"}]
+        current_v = all_v
         m = compute_metrics(all_v, decisions, current_v, original_score)
         self.assertEqual(m["skipped"], 1)
         self.assertAlmostEqual(m["compliance_score"], 80.0,
                                msg="Skip must NOT improve compliance score")
-        assert_invariant(m, "after skip")
+        assert_counts(m, "after skip")
 
     def test_invariant_all_decisions(self):
-        """Counter invariant holds after a mix of all decision types."""
+        """Rejected/skipped counts overlap remaining source findings."""
         all_v = [{"rule_number": str(i)} for i in range(10)]
         decisions = {
             "k0": "Accept",
@@ -214,16 +177,16 @@ class TestComputeMetricsFunction(unittest.TestCase):
             "k3": "Skip",
             "k4": "Manual",
         }
-        # 5 remain undecided
-        current_v = [{"rule_number": str(i)} for i in range(5, 10)]
+        # Five undecided plus the rejected and skipped findings remain.
+        current_v = [all_v[i] for i in (2, 3, 5, 6, 7, 8, 9)]
         auth_score = 50.0
         m = compute_metrics(all_v, decisions, current_v, auth_score)
-        assert_invariant(m, "mixed decisions")
+        assert_counts(m, "mixed decisions")
         self.assertEqual(m["accepted"], 2)
         self.assertEqual(m["rejected"], 1)
         self.assertEqual(m["skipped"], 1)
         self.assertEqual(m["manual"], 1)
-        self.assertEqual(m["remaining"], 5)
+        self.assertEqual(m["remaining"], 7)
 
     def test_accept_all_gives_100_percent(self):
         """After accepting all violations, remaining = 0 and score = 100.0."""
@@ -234,7 +197,7 @@ class TestComputeMetricsFunction(unittest.TestCase):
         self.assertEqual(m["remaining"], 0)
         self.assertEqual(m["accepted"], 10)
         self.assertAlmostEqual(m["compliance_score"], 100.0)
-        assert_invariant(m, "accept all")
+        assert_counts(m, "accept all")
 
     def test_no_negative_values(self):
         """No metric value may ever be negative."""
@@ -242,15 +205,14 @@ class TestComputeMetricsFunction(unittest.TestCase):
         for key in ("accepted", "rejected", "skipped", "manual", "remaining", "total_detected"):
             self.assertGreaterEqual(m[key], 0, f"{key} should not be negative")
 
-    def test_accepted_never_exceeds_total(self):
-        """Accepted count must never exceed total_detected."""
+    def test_accepted_counts_explicit_decisions_not_disappearing_findings(self):
+        # A manual edit can also remove findings that were not individually accepted.
         all_v = [{"rule_number": "2.2"}, {"rule_number": "14.4"}]
-        # Edge case: extra decisions that shouldn't exist
-        decisions = {f"k{i}": "Accept" for i in range(5)}  # 5 decisions, only 2 violations
-        current_v = []
-        m = compute_metrics(all_v, decisions, current_v, 100.0)
-        self.assertLessEqual(m["accepted"], m["total_detected"],
-                             "accepted must never exceed total_detected")
+        m = compute_metrics(all_v, {"k0": "Manual"}, [], 100.0)
+        self.assertEqual(m["accepted"], 0)
+        self.assertEqual(m["manual"], 1)
+        self.assertEqual(m["remaining"], 0)
+        assert_counts(m)
 
 
 # ── Backend Rule Engine Tests (no server required) ─────────────────────────
@@ -267,17 +229,12 @@ class TestBackendRuleEngineMetrics(unittest.TestCase):
             self.source = MINIMAL_SOURCE
 
     def _analyze(self, source: str):
-        ast, err = CParserService.parse_code(source, "test.c")
-        self.assertIsNone(err, f"Parse error: {err}")
-        violations = []
-        for rule in ALL_RULES:
-            violations.extend(rule.analyze(ast, source, "test.c"))
-        unique_rules = set(v.rule_number for v in violations)
-        score = max(0.0, 100.0 - len(unique_rules) * 10.0)
-        return violations, score
+        result = analyze(source, "test.c")
+        self.assertTrue(result.analysis_complete, result.error or result.rule_failures)
+        return result.violations, result.compliance_score
 
     def test_backend_score_formula_matches_frontend(self):
-        """Backend compliance_score formula is identical to frontend computeMetrics."""
+        """The analyzer score matches the documented registered-rule formula."""
         violations, score = self._analyze(self.source)
         if violations:
             expected_score = compute_compliance_score([{"rule_number": v.rule_number} for v in violations])
@@ -285,7 +242,7 @@ class TestBackendRuleEngineMetrics(unittest.TestCase):
                                    msg="Backend score formula must match frontend formula")
 
     def test_bulk_patch_invariant_holds_after_accept_all(self):
-        """After bulk Accept All, invariant holds and score is re-derivable."""
+        """Verified bulk results produce consistent review counts and a fresh score."""
         violations, initial_score = self._analyze(self.source)
         if not violations:
             self.skipTest("No violations detected — skipping")
@@ -301,7 +258,7 @@ class TestBackendRuleEngineMetrics(unittest.TestCase):
         current_v = [{"rule_number": v.rule_number} for v in re_violations]
         m = compute_metrics(all_v, decisions, current_v, re_score)
 
-        assert_invariant(m, "after bulk accept all")
+        assert_counts(m, "after bulk accept all")
         self.assertGreaterEqual(m["compliance_score"], initial_score,
                                 "Score must not decrease after Accept All")
 
@@ -313,13 +270,13 @@ class TestBackendRuleEngineMetrics(unittest.TestCase):
 
         all_v = [{"rule_number": v.rule_number} for v in violations]
         decisions = {f"k{i}": "Reject" for i in range(len(violations))}
-        # After reject: violations removed from UI queue, code unchanged, score unchanged
-        current_v = []  # all removed from UI queue
+        # Reject preserves source findings.
+        current_v = all_v
         m = compute_metrics(all_v, decisions, current_v, initial_score)
 
         self.assertAlmostEqual(m["compliance_score"], initial_score, places=1,
                                msg="Reject must NOT change compliance score")
-        assert_invariant(m, "after reject all")
+        assert_counts(m, "after reject all")
 
     def test_skip_all_score_unchanged(self):
         """Skipping all violations leaves score at initial value."""
@@ -329,12 +286,12 @@ class TestBackendRuleEngineMetrics(unittest.TestCase):
 
         all_v = [{"rule_number": v.rule_number} for v in violations]
         decisions = {f"k{i}": "Skip" for i in range(len(violations))}
-        current_v = []
+        current_v = all_v
         m = compute_metrics(all_v, decisions, current_v, initial_score)
 
         self.assertAlmostEqual(m["compliance_score"], initial_score, places=1,
                                msg="Skip must NOT change compliance score")
-        assert_invariant(m, "after skip all")
+        assert_counts(m, "after skip all")
 
     def test_partial_accept_partial_reject_invariant(self):
         """Mixed decisions: invariant holds and score reflects only accepted fixes."""
@@ -348,7 +305,7 @@ class TestBackendRuleEngineMetrics(unittest.TestCase):
             f"k{i}": ("Accept" if i < 2 else "Reject")
             for i in range(min(4, len(violations)))
         }
-        current_v = [{"rule_number": v.rule_number} for v in violations[4:]]
+        current_v = [{"rule_number": v.rule_number} for v in violations[2:]]
 
         # Score after accepting 2 violations (estimating)
         accepted_violations = violations[:2]
@@ -358,7 +315,7 @@ class TestBackendRuleEngineMetrics(unittest.TestCase):
         auth_score = max(0.0, 100.0 - len(rules_in_code) * 10.0) if rules_in_code else 100.0
 
         m = compute_metrics(all_v, decisions, current_v, auth_score)
-        assert_invariant(m, "mixed accept/reject")
+        assert_counts(m, "mixed accept/reject")
         self.assertLessEqual(m["accepted"], m["total_detected"])
 
 
@@ -429,55 +386,10 @@ class TestAPIMetricsConsistency(unittest.TestCase):
         self.assertAlmostEqual(re_score_api, re_score_formula, places=1,
                                msg="Re-upload score must match formula after patching")
 
-    def test_generate_report_returns_pdf_filename(self):
-        """POST /api/generate-report returns pdf_report_filename and success."""
-        if not os.path.exists(SMALL_C_PATH):
-            self.skipTest("small.c not found")
-        with open(SMALL_C_PATH, "r") as f:
-            source = f.read()
-        upload_data = self._upload_file(source, "small.c")
-        self.assertTrue(upload_data["success"])
-        violations = upload_data["violations"]
-
-        payload = {
-            "file_name": "small.c",
-            "original_code": source,
-            "corrected_code": source,
-            "violations": violations,
-            "decisions": {},
-            "compliance_score": 100.0,
-            "remaining_violations_count": 0,
-        }
-        r = requests.post(f"{BASE_URL}/api/generate-report", json=payload)
-        r.raise_for_status()
-        report_data = r.json()
-        self.assertTrue(report_data["success"])
-        self.assertIn("pdf_report_filename", report_data)
-        self.assertNotIn("json_report", report_data)
-
-    def test_pdf_endpoint_reachable_after_report_generation(self):
-        """After /api/generate-report, the PDF file is downloadable via /api/download-pdf/."""
-        upload_data = self._upload_file(MINIMAL_SOURCE, "test.c")
-        violations = upload_data.get("violations", [])
-        score = upload_data.get("compliance_score", 100.0)
-        payload = {
-            "file_name": "test.c",
-            "original_code": MINIMAL_SOURCE,
-            "corrected_code": MINIMAL_SOURCE,
-            "violations": violations,
-            "decisions": {},
-            "compliance_score": score,
-            "remaining_violations_count": len(violations),
-        }
-        r = requests.post(f"{BASE_URL}/api/generate-report", json=payload)
-        r.raise_for_status()
-        report_data = r.json()
-        self.assertNotIn("json_report", report_data)
-        pdf_filename = report_data["pdf_report_filename"]
-        pdf_r = requests.get(f"{BASE_URL}/api/download-pdf/{pdf_filename}")
-        self.assertEqual(pdf_r.status_code, 200)
-        self.assertEqual(pdf_r.headers.get("content-type", ""), "application/pdf")
-        self.assertGreater(len(pdf_r.content), 1000, "PDF should not be empty")
+    def test_pdf_generation_routes_removed(self):
+        for route in ("generate-report","generate-project-report"):
+            self.assertEqual(requests.post(f"{BASE_URL}/api/{route}",json={}).status_code,404)
+        self.assertEqual(requests.get(f"{BASE_URL}/api/download-pdf/test.pdf").status_code,404)
 
 
 if __name__ == "__main__":

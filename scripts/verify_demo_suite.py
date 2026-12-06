@@ -1,10 +1,10 @@
 import os, sys, json, requests
 
 BASE = 'http://127.0.0.1:8000/api'
-project_root = os.path.abspath('C:/Users/saite/OneDrive/Desktop/MISRA_Project')
+project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 perf_dir = os.path.join(project_root, 'perf_test')
-expected_files = {'small.c', 'medium.c', 'large.c', 'README.md'}
-actual_files = {f for f in os.listdir(perf_dir) if os.path.isfile(os.path.join(perf_dir, f))}
+expected_files = {'small.c', 'medium.c', 'large.c'}
+actual_files = {f for f in os.listdir(perf_dir) if f.endswith('.c')}
 print('Directory verification:')
 print('Expected files:', expected_files)
 print('Actual files  :', actual_files)
@@ -40,13 +40,9 @@ for fname in ['small.c', 'medium.c', 'large.c']:
     # Bulk accept all violations
     bulk = requests.post(f'{BASE}/apply-patches', json={'source_code': data['source_code'], 'violations': violations}).json()
     print('Bulk apply result: success=', bulk.get('success'), 'ops_applied=', bulk.get('ops_applied'), 'parse_valid=', bulk.get('parse_valid'))
-    # Re-analyze patched code
-    temp_path = os.path.join(perf_dir, f'temp_{fname}')
-    with open(temp_path, 'w', encoding='utf-8') as tf:
-        tf.write(bulk.get('modified_code', ''))
-    with open(temp_path, 'rb') as tf:
-        resp2 = requests.post(f'{BASE}/upload', files={'file': (fname, tf, 'text/plain')})
-    data2 = resp2.json()
-    print(f'Reanalysis of {fname}: violations={len(data2.get("violations", []))}, score={data2.get("compliance_score")}%')
-    os.remove(temp_path)
+    assert bulk["success"] and bulk["parse_valid"], bulk.get("error")
+    rescanned=requests.post(f"{BASE}/upload",files={"file":(fname,bulk["modified_code"].encode())},timeout=60)
+    rescanned.raise_for_status()
+    assert rescanned.json()["violations"] == bulk["analysis"]["violations"]
+    print("Reanalysis matched the verified final findings.")
 print('\nVerification completed successfully.')

@@ -1,96 +1,109 @@
 import re
-import os
+
 from typing import Tuple, Optional
 from pycparser import c_parser
 from pycparser.c_ast import FileAST
 
-# Standard C types and declarations to inject for parsing
-FAKE_LIBC_DEFS = """typedef int size_t;
-typedef int wchar_t;
-typedef int ptrdiff_t;
-typedef _Bool bool;
-typedef int int8_t;
-typedef unsigned char uint8_t;
-typedef short int16_t;
-typedef unsigned short uint16_t;
-typedef int int32_t;
-typedef unsigned int uint32_t;
-typedef long long int64_t;
-typedef unsigned long long uint64_t;
+# Declarations for the supported header model. Unsupplied target-specific macros
+# are checked separately before an analysis is considered complete.
+HEADER_MODEL = {
+    "stddef.h": "typedef unsigned long size_t; typedef long ptrdiff_t; typedef int wchar_t;",
+    "stdint.h": "typedef signed char int8_t; typedef unsigned char uint8_t; typedef short int16_t; typedef unsigned short uint16_t; typedef int int32_t; typedef unsigned int uint32_t; typedef long long int64_t; typedef unsigned long long uint64_t;",
+    "stdbool.h": "typedef _Bool bool;",
+    "stdio.h": "int printf(const char *, ...); int scanf(const char *, ...);",
+    "stdlib.h": "void *malloc(size_t); void free(void *); void exit(int);",
+    "string.h": "void *memset(void *, int, size_t); void *memcpy(void *, const void *, size_t);",
+    "wchar.h": "",
+}
+WORD_OR_LITERAL = re.compile(
+    r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b[A-Za-z_]\w*\b"""
+)
+TOKEN = re.compile(
+    r"""(?P<literal>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(?P<block>/\*[\s\S]*?(?:\*/|\Z))|(?P<line>//[^\n]*)"""
+)
 
-// Standard library function mocks
-int printf(const char *format, ...);
-int scanf(const char *format, ...);
-void *malloc(size_t size);
-void free(void *ptr);
-void exit(int status);
-void *memset(void *s, int c, size_t n);
-void *memcpy(void *dest, const void *src, size_t n);
-"""
 
-FAKE_LIBC_LINE_COUNT = FAKE_LIBC_DEFS.count("\n")
+def mask_comments(source: str) -> str:
+    def mask(match):
+        if match.lastgroup == "literal":
+            return match.group()
+        if match.lastgroup == "block" and not match.group().endswith("*/"):
+            raise ValueError("Unterminated block comment")
+        return re.sub(r"[^\r\n]", " ", match.group())
 
-def remove_includes(source_code: str) -> str:
-    """
-    Removes #include directives from the source code, replacing them with empty lines
-    to maintain consistent line numbering.
-    """
-    lines = source_code.splitlines()
-    processed_lines = []
-    for line in lines:
-        if re.match(r"^\s*#\s*include\b", line):
-            processed_lines.append("")
-        else:
-            processed_lines.append(line)
-    return "\n".join(processed_lines)
+    return TOKEN.sub(mask, source)
+
 
 class CParserService:
     @staticmethod
-    def preprocess_and_clean(source_code: str) -> Tuple[str, str]:
-        """
-        Cleans the C code for pycparser while strictly preserving line numbers:
-        1. Prepend fake libc definitions.
-        2. Replace #include and other preprocessor directives with blank lines.
-        3. Replace multi-line and single-line comments with blank lines / newlines.
-        """
-        cleaned_source = remove_includes(source_code)
-        full_code = FAKE_LIBC_DEFS + cleaned_source
-
-        # Preserve line numbers by replacing single-line comments with spaces
-        cleaned = re.sub(r'//.*', '', full_code)
-        # Replace multi-line comments with equivalent number of newlines
-        cleaned = re.sub(r'/\*.*?\*/', lambda m: '\n' * m.group(0).count('\n'), cleaned, flags=re.DOTALL)
-        # Blank out preprocessor directives (#define, #ifdef, etc.) keeping newlines
-        cleaned = "\n".join([line if not re.match(r"^\s*#", line) else "" for line in cleaned.splitlines()])
-
-        return cleaned, None
+    def preprocess_and_clean(source_code: str) -> Tuple[str, Optional[str]]:
+        if re.search(r"\\\r?\n|\?\?[/=]|%:", source_code):
+            return (
+                "",
+                "Line splicing, trigraphs and directive digraphs require a build preprocessor.",
+            )
+        try:
+            clean = mask_comments(source_code.replace("\r\n", "\n").replace("\r", "\n"))
+        except ValueError as exc:
+            return "", str(exc)
+        lines = clean.split("\n")
+        headers = set()
+        macros = {}
+        for i, line in enumerate(lines):
+            if line.lstrip().startswith("#"):
+                include = re.fullmatch(r"\s*#\s*include\s*<([\w.]+)>\s*", line)
+                define = re.fullmatch(
+                    r"\s*#\s*define\s+([a-zA-Z_]\w*)\s+(0[xX][\da-fA-F]+|\d+)([uUlL]*)\s*",
+                    line,
+                )
+                if include and include[1] in HEADER_MODEL:
+                    headers.add(include[1])
+                    if include[1] in {
+                        "stddef.h",
+                        "stdio.h",
+                        "stdlib.h",
+                        "string.h",
+                        "wchar.h",
+                    }:
+                        macros["NULL"] = "0   "
+                elif (
+                    define
+                    and len(define[2] + define[3]) <= len(define[1])
+                    and define[1] not in macros
+                ):
+                    macros[define[1]] = (define[2] + define[3]).ljust(len(define[1]))
+                else:
+                    return (
+                        "",
+                        f"Unsupported preprocessing at original line {i + 1}: {line.strip()[:120]}",
+                    )
+                lines[i] = ""
+            elif macros:
+                lines[i] = WORD_OR_LITERAL.sub(lambda m: macros.get(m[0], m[0]), line)
+        if headers & {"stdio.h", "stdlib.h", "string.h", "wchar.h"}:
+            headers.add("stddef.h")
+        # Line markers reset pycparser coordinates to the uploaded text.
+        prefix = "\n".join(HEADER_MODEL[h] for h in HEADER_MODEL if h in headers)
+        return mask_comments(prefix) + "\n#line 1\n" + "\n".join(lines), None
 
     @staticmethod
-    def parse_code(source_code: str, file_name: str = "source.c") -> Tuple[Optional[FileAST], Optional[str]]:
-        """
-        Preprocesses and parses C source code into a pycparser FileAST.
-        """
-        if not source_code or not source_code.strip():
+    def parse_code(
+        source_code: str, file_name: str = "source.c"
+    ) -> Tuple[Optional[FileAST], Optional[str]]:
+        if not source_code.strip():
             return None, "Source file is empty."
-
-        # Step 1: Preprocess and clean using system tools and fake libc include definitions
-        preprocessed, prep_err = CParserService.preprocess_and_clean(source_code)
-        if prep_err:
-            return None, prep_err
-            
-        # Step 2: Parse using pycparser
-        parser = c_parser.CParser()
+        cleaned, error = CParserService.preprocess_and_clean(source_code)
+        if error:
+            return None, error
         try:
-            ast = parser.parse(preprocessed, filename=file_name)
+            ast = c_parser.CParser().parse(cleaned, filename=file_name)
+            if clean_prefix := cleaned.split("\n#line 1\n", 1)[0].strip():
+                # Synthetic declarations are parsing aids, never source evidence.
+                ast.ext = ast.ext[len(c_parser.CParser().parse(clean_prefix).ext) :]
             return ast, None
-        except Exception as e:
-            return None, f"C Parsing Error: {str(e)}"
+        except Exception as exc:
+            return None, f"C parsing error: {exc}"
 
     @staticmethod
     def adjust_line(line: int) -> int:
-        """
-        Adjusts AST line numbers back to the original source code lines
-        by subtracting the injected fake libc header lines.
-        """
-        adjusted = line - FAKE_LIBC_LINE_COUNT
-        return max(1, adjusted)
+        return line

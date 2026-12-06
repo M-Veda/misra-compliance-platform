@@ -55,7 +55,7 @@ int test(int x) {
     return x;
     x = 10;         // unreachable
 }""",
-            "expected": [{"line": 2, "msg": "dead statement"}, {"line": 4, "msg": "unreachable"}],
+            "expected": [{"line": 2, "msg": "dead statement"}],
         },
         "negative": {
             "code": """\

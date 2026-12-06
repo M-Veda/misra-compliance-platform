@@ -19,10 +19,12 @@ class SwitchBreakVisitor(NodeVisitor):
         for i, item in enumerate(items):
             if isinstance(item, (Case, Default)):
                 stmts = item.stmts or []
-                # Check if non-empty case clause lacks unconditional break/return/goto/continue
+                # Check if non-empty case clause does not end in an unconditional break
                 if stmts:
                     last_stmt = stmts[-1]
-                    if not isinstance(last_stmt, (Break, Return, Goto, Continue)):
+                    while isinstance(last_stmt, Compound) and last_stmt.block_items:
+                        last_stmt = last_stmt.block_items[-1]
+                    if not isinstance(last_stmt, Break):
                         line = CParserService.adjust_line(last_stmt.coord.line) if last_stmt.coord else (CParserService.adjust_line(item.coord.line) if item.coord else 1)
                         col = last_stmt.coord.column if last_stmt.coord else 1
                         snippet = self.source_lines[line - 1].strip() if line - 1 < len(self.source_lines) else ""
@@ -42,7 +44,7 @@ class SwitchBreakVisitor(NodeVisitor):
                             code_snippet=snippet,
                             reason=f"MISRA Rule 16.3 requires that an unconditional break statement shall terminate every non-empty switch clause to prevent unintentional fall-through behavior.",
                             suggested_fix=suggested_fix,
-                            confidence=1.0
+
                         ))
         self.generic_visit(node)
 

@@ -15,6 +15,9 @@ venv/
 .mypy_cache/
 .ruff_cache/
 .coverage
+.coverage.*
+coverage.xml
+htmlcov/
 coverage/
 .cache/
 
@@ -41,3 +44,10 @@ temp_*.c
 Thumbs.db
 .vscode/
 .idea/
+
+# Local credentials and environment files (the app does not load .env files)
+.env
+.env.*
+!.env.example
+*.pem
+*.key

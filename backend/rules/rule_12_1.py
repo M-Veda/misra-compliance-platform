@@ -24,132 +24,58 @@ def are_similar_ops(op1: str, op2: str) -> bool:
             return True
     return False
 
-def get_operator_depths(line_text: str, op: str) -> list[int]:
-    depths = []
-    current_depth = 0
-    i = 0
-    n = len(line_text)
-    while i < n:
-        char = line_text[i]
-        if char == '(':
-            current_depth += 1
-        elif char == ')':
-            current_depth -= 1
-        elif line_text[i : i + len(op)] == op:
-            is_match = True
-            if op in ('&', '|') and i + 1 < n and line_text[i + 1] == op:
-                is_match = False
-            if op in ('&', '|') and i - 1 >= 0 and line_text[i - 1] == op:
-                is_match = False
-            if op in ('<', '>') and i + 1 < n and line_text[i + 1] == op:
-                is_match = False
-            if op in ('<', '>') and i - 1 >= 0 and line_text[i - 1] == op:
-                is_match = False
-            
-            if is_match:
-                depths.append(current_depth)
-                i += len(op) - 1
-        i += 1
-    return depths
-
-def reconstruct_expr(node) -> str:
-    """
-    Reconstructs an expression string from pycparser AST nodes for regex matching.
-    """
-    if node is None:
-        return ""
-    if isinstance(node, ID):
-        return node.name
-    if isinstance(node, Constant):
-        return str(node.value)
-    if isinstance(node, BinaryOp):
-        return f"{reconstruct_expr(node.left)} {node.op} {reconstruct_expr(node.right)}"
-    if isinstance(node, UnaryOp):
-        return f"{node.op}{reconstruct_expr(node.expr)}"
-    return ""
-
-def make_regex_for_expr(expr_str: str) -> str:
-    """
-    Creates a flexible regex that matches the expression string regardless of spacing.
-    """
-    # Escape special characters, then replace spaces with \s*
-    escaped = re.escape(expr_str)
-    # Replace escaped spaces with \s*
-    flexible = re.sub(r'\\\s+', r'\\s*', escaped)
-    # Also allow \s* around operators
-    for op in ('+', '-', '*', '/', '%', '==', '!=', '<', '>', '<=', '>=', '&&', '||', '&', '|', '^', '<<', '>>'):
-        esc_op = re.escape(op)
-        flexible = flexible.replace(esc_op, r'\s*' + esc_op + r'\s*')
-    return flexible
-
 class OperatorPrecedenceVisitor(NodeVisitor):
-    def __init__(self, rule, source_lines, file_name):
-        self.rule = rule
-        self.source_lines = source_lines
-        self.file_name = file_name
-        self.violations = []
+    """Use AST operand coordinates to identify the specific operator on its source line."""
+    def __init__(self,rule,lines,file_name):
+        self.rule,self.lines,self.file_name=rule,lines,file_name
+        self.violations=[]
 
-    def visit_BinaryOp(self, node):
+    def span(self,node):
+        if isinstance(node,(Constant,ID)):
+            value = node.value if isinstance(node,Constant) else node.name
+            line,start = node.coord.line,node.coord.column-1
+            if self.lines[line-1][start:start+len(value)] == value:
+                return line,start,start+len(value)
+        if isinstance(node,BinaryOp):
+            left,right=self.span(node.left),self.span(node.right)
+            if left and right and left[0]==right[0]:
+                return left[0],left[1],right[2]
+        return None
+
+    def operator(self,node):
+        left,right=self.span(node.left),self.span(node.right)
+        if not left or not right or left[0]!=right[0]:
+            return None
+        gap=self.lines[left[0]-1][left[2]:right[1]]
+        match=re.fullmatch(r"[\s)]*("+re.escape(node.op)+r")[\s(]*",gap)
+        return left[2]+match.start(1) if match else None
+
+    def visit_BinaryOp(self,node):
         self.generic_visit(node)
-        
-        # Check if parent is BinaryOp and child is BinaryOp
-        for child_name, child in node.children():
-            if isinstance(child, BinaryOp):
-                parent_op = node.op
-                child_op = child.op
-                
-                if not are_similar_ops(parent_op, child_op):
-                    line_num = CParserService.adjust_line(node.coord.line) if node.coord else 1
-                    col = node.coord.column if node.coord else 1
-                    
-                    if line_num - 1 < len(self.source_lines):
-                        line_text = self.source_lines[line_num - 1]
-                        
-                        parent_depths = get_operator_depths(line_text, parent_op)
-                        child_depths = get_operator_depths(line_text, child_op)
-                        
-                        is_parenthesized = False
-                        if parent_depths and child_depths:
-                            max_parent_depth = max(parent_depths)
-                            max_child_depth = max(child_depths)
-                            if max_child_depth > max_parent_depth:
-                                is_parenthesized = True
-                        
-                        if not is_parenthesized:
-                            snippet = line_text.strip()
-                            
-                            # Generate a precise suggested fix by wrapping the child expression in parentheses
-                            child_expr_str = reconstruct_expr(child)
-                            suggested_fix = snippet
-                            if child_expr_str:
-                                # Build flexible regex to match child expression in the snippet
-                                regex_pattern = make_regex_for_expr(child_expr_str)
-                                match = re.search(regex_pattern, snippet)
-                                if match:
-                                    matched_text = match.group(0)
-                                    # Wrap in parentheses
-                                    # Ensure we don't double parenthesize
-                                    if not (matched_text.startswith('(') and matched_text.endswith(')')):
-                                        suggested_fix = snippet.replace(matched_text, f"({matched_text})")
-                            
-                            reason = f"The expression mixes operators '{parent_op}' and '{child_op}' without explicit parentheses, which violates MISRA Rule 12.1. This may affect readability and cause logic errors depending on precedence."
-                            
-                            self.violations.append(RuleViolation(
-                                rule_number=self.rule.rule_number,
-                                rule_name=self.rule.rule_name,
-                                severity=self.rule.severity,
-                                category=self.rule.category,
-                                file=self.file_name,
-                                line=line_num,
-                                column=col,
-                                message=f"Operator precedence is not explicit for '{parent_op}' and '{child_op}'.",
-                                code_snippet=snippet,
-                                reason=reason,
-                                suggested_fix=suggested_fix,
-                                confidence=1.0
-                            ))
-                            break
-
+        parent=self.operator(node)
+        if parent is None:
+            return
+        for child in (node.left,node.right):
+            if not isinstance(child,BinaryOp) or are_similar_ops(node.op,child.op):
+                continue
+            inner=self.operator(child)
+            bounds=self.span(child)
+            if inner is None or not bounds:
+                continue
+            line,start,end=bounds
+            text=self.lines[line-1]
+            between=text[min(inner,parent):max(inner,parent)]
+            if between.count("(")!=between.count(")"):
+                continue
+            expression=text[start:end]
+            fix=text[:start]+"("+expression+")"+text[end:]
+            self.violations.append(RuleViolation(
+                rule_number="12.1",rule_name=self.rule.rule_name,severity=self.rule.severity,category=self.rule.category,
+                file=self.file_name,line=line,column=child.coord.column,ast_node_type="BinaryOp",
+                edit_start_column=start+1,edit_end_column=end+1,
+                message=f"Precedence of '{child.op}' inside '{node.op}' is implicit.",
+                code_snippet=text.strip(),reason=f"The source relies on C precedence to group {expression}.",
+                suggested_fix=fix.strip()))
 class Rule_12_1(BaseRule):
     @property
     def rule_number(self) -> str:

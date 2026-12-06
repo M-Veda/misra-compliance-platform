@@ -11,86 +11,36 @@ class DeadCodeVisitor(NodeVisitor):
         self.file_name = file_name
         self.violations = []
 
-    def has_side_effects(self, node) -> bool:
-        """
-        Recursively check if an expression node has side effects.
-        Side effects include assignments, function calls, and increment/decrement.
-        """
-        if node is None:
-            return False
-        
-        if isinstance(node, Assignment):
+    def pure(self, node):
+        from pycparser import c_ast as c
+        if isinstance(node, c.Constant):
             return True
-        if isinstance(node, FuncCall):
-            return True
-        if isinstance(node, UnaryOp) and node.op in ['++', '--', 'p++', 'p--']:
-            return True
-        
-        # Recursively check children
-        for _, child in node.children():
-            if self.has_side_effects(child):
-                return True
+        if isinstance(node, c.ID):
+            return node.name in self.plain_scalars and node.name not in self.uncertain
+        if isinstance(node, c.BinaryOp):
+            return self.pure(node.left) and self.pure(node.right)
+        if isinstance(node, c.UnaryOp) and node.op in ("+", "-", "~", "!"):
+            return self.pure(node.expr)
         return False
 
     def visit_Compound(self, node):
-        # 1. Check for unreachable statements
-        unreachable_start = -1
-        for i, item in enumerate(node.block_items or []):
-            # Check if previous statement was an unconditional exit
-            if unreachable_start != -1:
-                line = CParserService.adjust_line(item.coord.line) if item.coord else 1
-                col = item.coord.column if item.coord else 1
-                snippet = self.source_lines[line - 1].strip() if line - 1 < len(self.source_lines) else ""
-                
-                self.violations.append(RuleViolation(
-                    rule_number=self.rule.rule_number,
-                    rule_name=self.rule.rule_name,
-                    severity=self.rule.severity,
-                    category=self.rule.category,
-                    file=self.file_name,
-                    line=line,
-                    column=col,
-                    message="Unreachable code: statement follows an unconditional control transfer (return/break/continue/goto).",
-                    code_snippet=snippet,
-                    reason="This code statement is situated after a return, break, continue, or goto statement in the same execution block, meaning it can never be executed.",
-                    suggested_fix="",  # empty string means remove it
-                    confidence=1.0
-                ))
-            
-            # Check if this item is an exit statement
-            if isinstance(item, (Return, Break, Continue, Goto)):
-                unreachable_start = i
-
-        # 2. Check for expressions with no effect (dead expressions)
+        reachable = True
         for item in node.block_items or []:
-            # Expression statement (not control flow, decl, return, empty statement, cast, case, default, etc.)
-            if not isinstance(item, (Compound, Return, Break, Continue, Goto, Assignment, FuncCall, If, For, While, DoWhile, EmptyStatement, Cast, Case, Default, type(None))):
-                # Check if it's a declaration or cast/case/default
-                if hasattr(item, '__class__') and item.__class__.__name__ in ('Decl', 'EmptyStatement', 'Cast', 'Case', 'Default'):
-                    continue
-                # If it doesn't have side effects, it is dead expression code
-                if not self.has_side_effects(item):
-                    line = CParserService.adjust_line(item.coord.line) if item.coord else 1
-                    col = item.coord.column if item.coord else 1
-                    snippet = self.source_lines[line - 1].strip() if line - 1 < len(self.source_lines) else ""
-                    
-                    self.violations.append(RuleViolation(
-                        rule_number=self.rule.rule_number,
-                        rule_name=self.rule.rule_name,
-                        severity=self.rule.severity,
-                        category=self.rule.category,
-                        file=self.file_name,
-                        line=line,
-                        column=col,
-                        message="Statement has no side effects and its result is discarded.",
-                        code_snippet=snippet,
-                        reason="This statement evaluates an expression (e.g., a variable reference or arithmetic operation) but does not assign the result or trigger a function call, making it dead code.",
-                        suggested_fix="",  # empty string means remove it
-                        confidence=1.0
-                    ))
-
-        # Continue traversing children
-        self.generic_visit(node)
+            if type(item).__name__ in ("Label","Case","Default"):
+                reachable = True
+            if reachable and self.pure(item):
+                line, col = item.coord.line, item.coord.column
+                self.violations.append(RuleViolation(
+                    rule_number="2.2", rule_name=self.rule.rule_name, severity=self.rule.severity,
+                    category=self.rule.category, file=self.file_name, line=line, column=col,
+                    code_snippet=self.source_lines[line-1].strip(), ast_node_type=type(item).__name__,
+                    message="The result of this expression statement is discarded.",
+                    reason="The expression contains only constants, ordinary scalar reads and side-effect-free operators.",
+                    suggested_fix="Remove the discarded expression statement."))
+            if reachable:
+                self.visit(item)
+            if isinstance(item,(Return,Break,Continue,Goto)):
+                reachable = False
 
 class Rule_2_2(BaseRule):
     @property
@@ -111,10 +61,20 @@ class Rule_2_2(BaseRule):
 
     @property
     def description(self) -> str:
-        return "There shall be no dead code. This includes unreachable code and statements with no side effects."
+        return "There shall be no dead code. This visitor checks discarded expressions with provably ordinary scalar operands."
 
     def analyze(self, ast, source_code: str, file_name: str) -> list[RuleViolation]:
         source_lines = source_code.splitlines()
         visitor = DeadCodeVisitor(self, source_lines, file_name)
+        from pycparser import c_ast as c
+        visitor.plain_scalars, visitor.uncertain = set(), set()
+        class Declarations(NodeVisitor):
+            def visit_Decl(self, decl):
+                simple = isinstance(decl.type, c.TypeDecl) and isinstance(decl.type.type, c.IdentifierType)
+                builtin = simple and set(decl.type.type.names) <= set("char short int long signed unsigned float double _Bool".split())
+                target = visitor.plain_scalars if builtin and "volatile" not in (decl.quals or []) else visitor.uncertain
+                target.add(decl.name)
+                self.generic_visit(decl)
+        Declarations().visit(ast)
         visitor.visit(ast)
         return visitor.violations
