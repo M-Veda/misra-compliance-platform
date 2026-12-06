@@ -1,7 +1,6 @@
 """
 PatchService adapter for callers using the service interface.
 
-All real logic lives in backend.services.patch_engine.
 Patch operations are implemented in backend.services.patch_engine.
 REST preview and apply workflows are handled by the MCP workflow.
 """
