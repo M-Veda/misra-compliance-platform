@@ -1,9 +1,9 @@
 """
-patch.py  —  Thin adapter shim over the new offset-based patch engine.
+PatchService adapter for callers using the service interface.
 
 All real logic lives in backend.services.patch_engine.
-This module exists only to preserve the PatchService interface expected by
-legacy in-process tests. REST previews are handled by the MCP workflow.
+Patch operations are implemented in backend.services.patch_engine.
+REST preview and apply workflows are handled by the MCP workflow.
 """
 
 from typing import Optional
